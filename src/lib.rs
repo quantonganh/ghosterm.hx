@@ -38,6 +38,24 @@ const ATTR_OVERLINE: u16 = 1 << 7;
 const ATTR_UNDERLINE: u16 = 1 << 8;
 const SELECTION_BIAS: isize = 1_000_000;
 const RENDER_HOLD_TIMEOUT: Duration = Duration::from_secs(1);
+const TERMINAL_FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
+thread_local! {
+    static LAST_TERMINAL_FRAME: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+fn terminal_frame_ready() -> bool {
+    let now = Instant::now();
+    LAST_TERMINAL_FRAME.with(|last| {
+        let ready = last.get().map_or(true, |previous| {
+            now.saturating_duration_since(previous) >= TERMINAL_FRAME_INTERVAL
+        });
+        if ready {
+            last.set(Some(now));
+        }
+        ready
+    })
+}
 
 fn to_rbox(err: impl std::fmt::Display) -> RBoxError {
     RBoxError::new(std::io::Error::other(err.to_string()))
@@ -1260,6 +1278,7 @@ fn create_module() -> FFIModule {
         .register_fn("vte/cursor-x", VTerm::cursor_x)
         .register_fn("vte/cursor-y", VTerm::cursor_y)
         .register_fn("vte/cursor-visible?", VTerm::cursor_visible)
+        .register_fn("ghosterm-frame-ready?", terminal_frame_ready)
         .register_fn("vte/title", VTerm::title)
         .register_fn("vte/pwd", VTerm::pwd)
         .register_fn("vte/at-prompt?", VTerm::at_prompt)

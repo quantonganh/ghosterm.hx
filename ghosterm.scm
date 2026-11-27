@@ -32,6 +32,7 @@
                           vte/cursor-x
                           vte/cursor-y
                           vte/cursor-visible?
+                          ghosterm-frame-ready?
                           vte/title
                           vte/pwd
                           vte/at-prompt?
@@ -371,6 +372,22 @@
        (unbox (Terminal-active term))
        (terminal-loop-alive? term)))
 
+(define *terminal-redraw-scheduled?* #f)
+
+(define (schedule-terminal-redraw!)
+  (unless *terminal-redraw-scheduled?*
+    (set! *terminal-redraw-scheduled?* #t)
+    (enqueue-thread-local-callback-with-delay
+     24
+     (lambda ()
+       (set! *terminal-redraw-scheduled?* #f)
+       (helix.redraw)))))
+
+(define (request-terminal-redraw!)
+  (if (ghosterm-frame-ready?)
+      (helix.redraw)
+      (schedule-terminal-redraw!)))
+
 (define (raise-float!)
   (define group (terminal-get 'float))
   (define term (terminal-active-term 'float))
@@ -499,12 +516,11 @@
               [bytes
                (when (copy-mode-active? term)
                  (set! *terminal-message* "")
-                 (helix.redraw))
-               (reset-copy-mode! term)
-               (vte/advance-bytes vt bytes)
-
-
-             (terminal-loop term)]
+                  (helix.redraw))
+                (reset-copy-mode! term)
+                (vte/advance-bytes vt bytes)
+                (request-terminal-redraw!)
+              (terminal-loop term)]
             [(pty-alive? pty)
              (terminal-loop term)]
             [else
