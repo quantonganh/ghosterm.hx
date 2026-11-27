@@ -87,7 +87,7 @@
 (define *terminal-height* #f)
 
 ;; Number of text columns the right pane occupies (the left border is extra).
-;; #f means "30% of the current editor width", recomputed on every render.
+;; #f means "30% of the full editor width", recomputed on every render.
 (define *terminal-width* #f)
 
 ;; Float pane size specs. #f means "90% of the editor", "<n>%" is a
@@ -101,11 +101,17 @@
         (max 1 (quotient (area-height area) 2))
         24)))
 
+(define (default-terminal-width-from editor-width)
+  (max 1 (quotient (* editor-width 3) 10)))
+
 (define (default-terminal-width)
   (let ([area (editor-focused-buffer-area)])
     (if area
-        (max 1 (quotient (* (area-width area) 3) 10))
+        (default-terminal-width-from (area-width area))
         30)))
+
+(define (right-dock-size-from editor-width)
+  (max 2 (+ 1 (or *terminal-width* (default-terminal-width-from editor-width)))))
 
 (define (terminal-dock-size direction)
   (max 2
@@ -794,8 +800,15 @@
 
 
 
-(define (render-right-terminal _group state rect frame)
+(define (render-right-terminal group state rect frame)
   (define pane rect)
+
+  (define desired-dock-size
+    (right-dock-size-from (+ (area-x pane) (area-width pane))))
+
+  (unless (= desired-dock-size (unbox (TerminalTabs-dock-size group)))
+    (set-box! (TerminalTabs-dock-size group) desired-dock-size)
+    (schedule-terminal-redraw!))
 
   (cond
     [(or (< (area-width pane) 2) (< (area-height pane) 1)) void]
