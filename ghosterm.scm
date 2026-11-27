@@ -385,37 +385,39 @@
                      terminal-render
                      (component-functions group)))))
 
+(define terminal-cycle-order '(#f right bottom))
+
+(define (terminal-cycle-index direction)
+  (let loop ([directions terminal-cycle-order]
+             [index 0])
+    (cond
+      [(null? directions) -1]
+      [(eq? (car directions) direction) index]
+      [else (loop (cdr directions) (+ index 1))])))
+
+(define (terminal-cycle-step delta)
+  (define count (length terminal-cycle-order))
+  (define current (terminal-cycle-index *focused-direction*))
+  (let loop ([offset 1])
+    (if (> offset count)
+        (set-terminal-message! "No terminal is open")
+        (let* ([index (modulo (+ current (* delta offset)) count)]
+               [direction (list-ref terminal-cycle-order index)])
+          (cond
+            [(not direction)
+             (if *focused-direction*
+                 (blur-terminal!)
+                 (set-terminal-message! "No terminal is open"))]
+            [(terminal-visible? direction)
+             (focus-terminal! direction)
+             (helix.redraw)]
+            [else (loop (+ offset 1))])))))
+
 (define (terminal-cycle)
-  (cond
-    [(not *focused-direction*)
-     (cond
-       [(terminal-visible? 'bottom)
-        (focus-terminal! 'bottom)
-        (helix.redraw)]
-       [(terminal-visible? 'right)
-        (focus-terminal! 'right)
-        (helix.redraw)]
-       [(terminal-visible? 'float)
-        (focus-terminal! 'float)
-        (helix.redraw)]
-       [else (set-terminal-message! "No terminal is open")])]
-    [(eq? *focused-direction* 'bottom)
-     (cond
-       [(terminal-visible? 'right)
-        (focus-terminal! 'right)
-        (helix.redraw)]
-       [(terminal-visible? 'float)
-        (focus-terminal! 'float)
-        (helix.redraw)]
-       [else (blur-terminal!)])]
-    [(eq? *focused-direction* 'right)
-     (if (terminal-visible? 'float)
-         (begin
-           (focus-terminal! 'float)
-           (helix.redraw))
-         (blur-terminal!))]
-    [else
-     (blur-terminal!)]))
+  (terminal-cycle-step 1))
+
+(define (terminal-cycle-prev)
+  (terminal-cycle-step -1))
 
 (define (terminal-focus . args)
   (define direction (direction-argument args (terminal-default-direction)))
@@ -1015,9 +1017,14 @@
     [(mouse-event? event)
      (handle-mouse-event group event)]
 
-    ;; Ctrl-\: cycle focus editor -> bottom -> right -> editor.
+    ;; Ctrl-[: previous pane; Ctrl-] / Ctrl-5: next pane.
     [(and (key-event? event)
-          (terminal-focus-editor-trigger? event))
+          (terminal-cycle-prev-trigger? event))
+     (terminal-cycle-prev)
+     event-result/consume]
+
+    [(and (key-event? event)
+          (terminal-cycle-next-trigger? event))
      (terminal-cycle)
      event-result/consume]
 
@@ -1084,7 +1091,7 @@
          (and actual (char=? actual c)))))
 
 (define (terminal-new-tab-trigger? event)
-  (terminal-alt-key? event #\t))
+  (terminal-ctrl-key? event #\t))
 
 (define (terminal-new-float-trigger? event)
   (and (key-event? event)
@@ -1113,40 +1120,47 @@
   (let ([mods (or (key-event-modifier event) 0)]
         [c (key-event-char event)])
     (and c
-        (or (= (char->integer c) 31)
+        (or (= (char->integer c) 7)
+            (= (char->integer c) 31)
             (and (ghost-bit? mods 1)
                  (or (char=? c #\7)
-                     (char=? c #\/)))))))
+                     (char=? c #\g)
+                     (char=? c #\/)
+                     (char=? c #\')))))))
 
-(define (terminal-ctrl-key-code? event code)
+(define (terminal-ctrl-key? event ch)
   (and (key-event? event)
        (let ([mods (or (key-event-modifier event) 0)]
              [actual (key-event-char event)])
          (and actual
               (ghost-bit? mods 1)
-              (= (char->integer actual) code)))))
+              (char=? actual ch)))))
 
 (define (terminal-toggle-right-trigger? event)
-  (or (terminal-ctrl-key-code? event (char->integer #\]))
-      (terminal-ctrl-key-code? event (char->integer #\5))
-      (terminal-ctrl-key-code? event 29)))
+  (let ([mods (or (key-event-modifier event) 0)]
+        [c (key-event-char event)])
+    (and c
+        (or (= (char->integer c) 28)
+            (and (ghost-bit? mods 1)
+                 (or (char=? c #\4)
+                     (char=? c #\\)))))))
 
-(define (terminal-editor-apostrophe-trigger? event)
-  (and (key-event? event)
-       (or (and (not *focused-direction*)
-                (equal? (editor-mode) "normal"))
-           (and *focused-direction*
-                (terminal-visible? *focused-direction*)))
-       (let ([mods (or (key-event-modifier event) 0)]
-             [actual (key-event-char event)])
-         (and actual
-              (= mods 0)
-              (= (char->integer actual) 39)))))
+(define (terminal-cycle-prev-trigger? event)
+  (terminal-ctrl-key? event #\[))
+
+(define (terminal-cycle-next-trigger? event)
+  (or (terminal-ctrl-key? event #\])
+      (terminal-ctrl-key? event #\5)))
 
 (define (terminal-toggle-float-trigger? event)
-  (or (terminal-ctrl-key-code? event (char->integer #\'))
-      (terminal-ctrl-key-code? event 39)
-      (terminal-editor-apostrophe-trigger? event)))
+  (or (terminal-ctrl-key? event #\f)
+      (terminal-ctrl-key? event #\`)
+      (and (key-event? event)
+           (ghost-bit? (or (key-event-modifier event) 0) 1)
+           (let ([c (key-event-char event)])
+             (and c
+                  (or (= (char->integer c) 0)
+                      (= (char->integer c) 32)))))))
 
 (define (terminal-global-key-handler _ event)
   (cond
@@ -1160,6 +1174,14 @@
 
     [(terminal-toggle-float-trigger? event)
      (toggle-terminal 'float)
+     event-result/consume]
+
+    [(terminal-cycle-prev-trigger? event)
+     (terminal-cycle-prev)
+     event-result/consume]
+
+    [(terminal-cycle-next-trigger? event)
+     (terminal-cycle)
      event-result/consume]
 
     [(terminal-new-float-trigger? event)
@@ -1189,15 +1211,6 @@
               (ghost-bit? mods 1)
               (or (char=? c #\x)
                   (char=? c #\X))))))
-
-(define (terminal-focus-editor-trigger? event)
-  (let ([mods (or (key-event-modifier event) 0)]
-        [c (key-event-char event)])
-    (and c
-        (or (= (char->integer c) 28)
-            (and (ghost-bit? mods 1)
-                 (or (char=? c #\4)
-                     (char=? c #\\)))))))
 
 (define (terminal-cursor-handler group _rect)
   (define state (terminal-tabs-active-term group))
