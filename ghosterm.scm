@@ -80,6 +80,7 @@
 (define *terminals* (hash))
 (define *last-direction* 'bottom)
 (define *focused-direction* #f)
+(define *switch-back-direction* #f)
 
 ;; Number of text rows the bottom pane occupies (the top border is extra).
 ;; #f means "half of the current editor height", recomputed on every render.
@@ -309,7 +310,7 @@
 (define (show-terminal direction)
   (when (and (not (eq? direction 'float))
              (terminal-visible? 'float))
-    (hide-terminal 'float))
+    (hide-terminal 'float #f))
 
   (define group (terminal-get direction))
 
@@ -442,7 +443,9 @@
   (terminal-cycle-step -1))
 
 (define (terminal-focus . args)
-  (define direction (direction-argument args (terminal-default-direction)))
+  (define direction (or (direction-argument args #f)
+                        (switch-back-terminal-direction)
+                        (terminal-default-direction)))
   (define term (terminal-active-term direction))
   (cond
     [(and term (unbox (Terminal-focused? term)))
@@ -454,9 +457,13 @@
       (helix.redraw)]
     [else (show-terminal direction)]))
 
-(define (focus-terminal! direction)
+(define (focus-terminal! direction . maybe-keep-switch-back?)
+  (define keep-switch-back?
+    (and (pair? maybe-keep-switch-back?) (car maybe-keep-switch-back?)))
   (define term (terminal-active-term direction))
   (when term
+    (unless keep-switch-back?
+      (set! *switch-back-direction* *focused-direction*))
     (for-each
       (lambda (other)
         (define other-term (terminal-active-term other))
@@ -476,10 +483,26 @@
     (define term (terminal-active-term direction))
     (when term
       (set-terminal-focused! term #f))
+    (unless (eq? direction 'float)
+      (set! *switch-back-direction* direction))
     (set! *focused-direction* #f)
     (restore-editor-cursor!)
     (auto-reload-editor!)
     (helix.redraw)))
+
+(define (switch-back-terminal-direction)
+  (define direction *switch-back-direction*)
+  (and direction
+       (not (eq? direction *focused-direction*))
+       (terminal-visible? direction)
+       direction))
+
+(define (restore-switch-back-terminal!)
+  (define direction (switch-back-terminal-direction))
+  (when direction
+    (focus-terminal! direction #t)
+    (helix.redraw))
+  direction)
 
 (struct Terminal
           (direction cursor pty vte size focused? active kill-switch area
@@ -1782,12 +1805,14 @@
       (hide-terminal direction)
       (show-terminal direction)))
 
-(define (hide-terminal direction)
+(define (hide-terminal direction . maybe-restore?)
+  (define restore? (or (null? maybe-restore?) (car maybe-restore?)))
   (define term (terminal-active-term direction))
   (define group (terminal-get direction))
 
   (when term
     (define was-focused? (unbox (Terminal-focused? term)))
+    (define switch-back (and restore? was-focused? *switch-back-direction*))
     (set-terminal-focused! term #f)
     (set-box! (Terminal-active term) #f)
     (reset-copy-mode! term)
@@ -1799,8 +1824,13 @@
     (when was-focused?
       (when (eq? *focused-direction* direction)
         (set! *focused-direction* #f))
-      (restore-editor-cursor!)
-      (auto-reload-editor!))
+      (define restored?
+        (and switch-back
+             (not (eq? switch-back direction))
+             (restore-switch-back-terminal!)))
+      (unless restored?
+        (restore-editor-cursor!)
+        (auto-reload-editor!)))
 
     (helix.redraw)))
 
