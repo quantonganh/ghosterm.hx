@@ -442,6 +442,39 @@
 (define (terminal-cycle-prev)
   (terminal-cycle-step -1))
 
+(define (terminal-resize-limit direction fallback)
+  (let ([area (editor-focused-buffer-area)])
+    (if area
+        (max 1 (- (if (eq? direction 'bottom)
+                      (area-height area)
+                      (area-width area))
+                  2))
+        fallback)))
+
+(define (terminal-resize-focused delta)
+  (define direction
+    (cond
+      [(or (eq? *focused-direction* 'bottom)
+           (eq? *focused-direction* 'right))
+       *focused-direction*]
+      [(or (eq? *last-direction* 'bottom)
+           (eq? *last-direction* 'right))
+       *last-direction*]
+      [else 'bottom]))
+  (define current-size
+    (max 1 (- (terminal-current-dock-size direction) 1)))
+  (define limit (terminal-resize-limit direction
+                                       (if (eq? direction 'bottom) 24 80)))
+  (define resized (min limit (max 1 (+ current-size delta))))
+  (if (eq? direction 'bottom)
+      (set! *terminal-height* resized)
+      (set! *terminal-width* resized))
+  (let ([group (terminal-get direction)])
+    (when group
+      (set-box! (TerminalTabs-dock-size group)
+                (terminal-dock-size direction))))
+  (helix.redraw))
+
 (define (terminal-focus . args)
   (define direction (or (direction-argument args #f)
                         (switch-back-terminal-direction)
@@ -1179,13 +1212,24 @@
      (terminal-cycle-prev)
      event-result/consume]
 
-    [(and (key-event? event)
-          (terminal-cycle-next-trigger? event))
-     (terminal-cycle)
-     event-result/consume]
+     [(and (key-event? event)
+           (terminal-cycle-next-trigger? event))
+      (terminal-cycle)
+      event-result/consume]
+
+     [(and (key-event? event)
+           (terminal-resize-smaller-trigger? event))
+      (terminal-resize-focused -1)
+      event-result/consume]
+
+     [(and (key-event? event)
+           (terminal-resize-larger-trigger? event))
+      (terminal-resize-focused 1)
+      event-result/consume]
 
      [(not (unbox (Terminal-focused? state)))
       event-result/ignore]
+
 
      [(and (key-event? event)
            (terminal-copy-mode-trigger? event))
@@ -1292,6 +1336,12 @@
               (ghost-bit? mods 1)
               (char=? actual ch)))))
 
+(define (terminal-resize-smaller-trigger? event)
+  (terminal-ctrl-key? event #\-))
+
+(define (terminal-resize-larger-trigger? event)
+  (terminal-ctrl-key? event #\+))
+
 (define (terminal-toggle-right-trigger? event)
   (let ([mods (or (key-event-modifier event) 0)]
         [c (key-event-char event)])
@@ -1336,11 +1386,20 @@
      (terminal-cycle-prev)
      event-result/consume]
 
-    [(terminal-cycle-next-trigger? event)
-     (terminal-cycle)
-     event-result/consume]
+     [(terminal-cycle-next-trigger? event)
+      (terminal-cycle)
+      event-result/consume]
 
-    [(terminal-new-float-trigger? event)
+     [(terminal-resize-smaller-trigger? event)
+      (terminal-resize-focused -1)
+      event-result/consume]
+
+     [(terminal-resize-larger-trigger? event)
+      (terminal-resize-focused 1)
+      event-result/consume]
+
+     [(terminal-new-float-trigger? event)
+
      (new-floating-terminal-tab!)
      event-result/consume]
 
