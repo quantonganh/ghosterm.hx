@@ -1963,9 +1963,9 @@
       (let* ([rows (car size)]
              [cols (car (cdr size))]
              [right? (eq? (Terminal-direction state) 'right)]
-             [float? (eq? (Terminal-direction state) 'float)]
+              [float? (eq? (Terminal-direction state) 'float)]
              [origin-x (+ (area-x pane) (if (or right? float?) 1 0))]
-             [origin-y (+ (area-y pane) (if (or right? float?) 0 1))]
+             [origin-y (+ (area-y pane) (if right? 0 1))]
              [x (- (event-mouse-col event) origin-x)]
              [y (- (event-mouse-row event) origin-y)])
         (and (>= x 0) (< x cols) (>= y 0) (< y rows) (list x y)))
@@ -2203,7 +2203,6 @@
 
        [(= kind 6)
         (when cell (update-selection! state cell))
-        (copy-selection! state #f)
         (helix.redraw)]
 
        [(= kind 3)
@@ -2354,7 +2353,7 @@
     (define origin-x (+ (area-x pane)
                          (if (or right? float?) 1 0)))
     (define origin-y (+ (area-y pane)
-                         (if (or right? float?) 0 1)))
+                         (if right? 0 1)))
     (define cell-x (- (event-mouse-col event) origin-x))
     (define cell-y (- (event-mouse-row event) origin-y))
     (when (and (>= cell-x 0) (< cell-x cols)
