@@ -2153,6 +2153,9 @@
     [(or (not state) (unbox (Terminal-kill-switch state)))
      event-result/ignore]
 
+    [(= kind 9)
+     event-result/consume-without-rerender]
+
     [tab-index
      (switch-terminal-tab! direction tab-index)
      (focus-terminal! direction)
@@ -2184,13 +2187,6 @@
      (copy-selection! state)
      (helix.redraw)
      event-result/consume]
-
-    ;; Clicks outside the pane belong to the editor. If the terminal had
-    ;; focus, let go of it so the editor receives keys again.
-    [(not (mouse-inside-terminal? state event))
-     (when (unbox (Terminal-focused? state))
-       (blur-terminal!))
-     event-result/ignore]
 
     [else
      (define cell (terminal-cell-at state event))
