@@ -69,7 +69,6 @@
   (set! *terminal-message* (if message message ""))
   (set! *terminal-message-generation* (+ *terminal-message-generation* 1))
   (let ([generation *terminal-message-generation*])
-    (set-status! *terminal-message*)
     (enqueue-thread-local-callback-with-delay
      2500
      (lambda () (expire-terminal-message! generation)))
