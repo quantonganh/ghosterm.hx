@@ -807,6 +807,7 @@ struct VTerm {
     default_fg: isize,
     default_bg: isize,
     iter: Option<usize>,
+    dirty: bool,
 }
 
 unsafe impl Send for VTerm {}
@@ -881,6 +882,7 @@ impl VTerm {
             default_fg: -1,
             default_bg: -1,
             iter: None,
+            dirty: true,
         })
     }
 
@@ -897,6 +899,7 @@ impl VTerm {
             self.rows = frame.rows;
         }
         self.iter = None;
+        self.dirty = false;
     }
 
     fn capture_and_apply(&mut self) {
@@ -934,6 +937,7 @@ impl VTerm {
 
     fn advance_bytes(&mut self, data: RVec<u8>) -> bool {
         self.term.vt_write(&data);
+        self.dirty = true;
         true
     }
 
@@ -952,7 +956,9 @@ impl VTerm {
     }
 
     fn reset_iterator(&mut self) {
-        self.refresh();
+        if self.dirty {
+            self.refresh();
+        }
         self.iter = None;
     }
 
@@ -1026,7 +1032,9 @@ impl VTerm {
         x2: usize,
         y2: usize,
     ) -> Vec<FFIValue> {
-        self.refresh();
+        if self.dirty {
+            self.refresh();
+        }
 
         let x1 = x1 as isize - SELECTION_BIAS;
         let y1 = y1 as isize - SELECTION_BIAS;
