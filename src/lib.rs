@@ -134,10 +134,17 @@ fn parse_pwd(value: &[u8]) -> String {
         return text.into_owned();
     };
     let authority = &rest[..slash];
-    if !authority.is_empty() && authority != "localhost" {
+    if !authority.is_empty() && authority != "localhost" && authority != hostname() {
         return text.into_owned();
     }
     percent_decode(&rest[slash..])
+}
+
+fn hostname() -> String {
+    hostname::get()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[cfg(target_os = "linux")]
