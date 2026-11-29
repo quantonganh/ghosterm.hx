@@ -54,7 +54,9 @@
          terminal-run
          terminal-run-config
          terminal-toggle
-         terminal-copy-mode)
+         terminal-copy-mode
+         terminal-bottom-dock-size
+         terminal-right-dock-size)
 
 (define *terminal-message* "")
 (define *terminal-message-generation* 0)
@@ -82,9 +84,8 @@
 (define *focused-direction* #f)
 (define *switch-back-direction* #f)
 
-;; Number of text rows the bottom pane occupies (the top border is extra).
-;; #f means "half of the current editor height", recomputed on every render.
-(define *terminal-height* #f)
+;; Bottom pane dock size as a ratio of the full editor height (dock . total).
+(define *terminal-height-ratio* (cons 1 2))
 
 ;; Number of text columns the right pane occupies (the left border is extra).
 ;; #f means "30% of the full editor width", recomputed on every render.
@@ -113,12 +114,18 @@
 (define (right-dock-size-from editor-width)
   (max 2 (+ 1 (or *terminal-width* (default-terminal-width-from editor-width)))))
 
+(define (default-editor-height)
+  (let ([area (editor-focused-buffer-area)])
+    (if area (area-height area) 24)))
+
+(define (bottom-dock-size-from editor-height)
+  (max 2 (quotient (* editor-height (car *terminal-height-ratio*))
+                   (cdr *terminal-height-ratio*))))
+
 (define (terminal-dock-size direction)
-  (max 2
-       (+ 1
-          (cond
-            [(eq? direction 'right) (or *terminal-width* (default-terminal-width))]
-            [else (or *terminal-height* (default-terminal-height))]))))
+  (if (eq? direction 'right)
+      (max 2 (+ 1 (or *terminal-width* (default-terminal-width))))
+      (bottom-dock-size-from (+ (default-editor-height) 1))))
 
 (define (terminal . args)
   (define direction (direction-argument args 'bottom))
@@ -225,7 +232,7 @@
   (define rows
     (if (or (eq? direction 'right) (eq? direction 'float))
         24
-        (or *terminal-height* (default-terminal-height))))
+        (max 1 (- (terminal-dock-size direction) 1))))
   (define term (make-terminal direction *terminal-shell* rows 80))
   (terminal-loop term)
   term)
@@ -346,28 +353,13 @@
                      terminal-render
                      (component-functions group))))
 
-  ;; Floating terminals must stay above the split panes.
-  (when (or (not (eq? direction 'float)) was-pushed?)
-    (raise-float!))
+  (raise-terminal-components!)
 
   (helix.redraw))
 
-(define (component-functions group)
-  (define direction (TerminalTabs-direction group))
-  (define with-handle
-      (hash-insert (hash) "handle_event" terminal-event-handler))
-  (define with-cursor (hash-insert with-handle "cursor" terminal-cursor-handler))
-  (cond
-    [(or (eq? direction 'bottom) (eq? direction 'right))
-     (hash-insert with-cursor
-                  "placement"
-                   (lambda (_)
-                     (list 'dock
-                           (if (eq? direction 'right) 'right 'bottom)
-                           (unbox (TerminalTabs-dock-size group))
-                           (if (eq? direction 'right) 0 1))))]
-
-    [else with-cursor]))
+(define (component-functions _group)
+  (hash-insert (hash-insert (hash) "handle_event" terminal-event-handler)
+               "cursor" terminal-cursor-handler))
 
 (define (terminal-loop-alive? term)
   (and term (not (unbox (Terminal-kill-switch term)))))
@@ -394,19 +386,22 @@
       (helix.redraw)
       (schedule-terminal-redraw!)))
 
-(define (raise-float!)
-  (define group (terminal-get 'float))
-  (define term (terminal-active-term 'float))
-  (when (and group
-             (unbox (TerminalTabs-pushed? group))
-             term
-             (unbox (Terminal-active term)))
-    (pop-last-component! (component-name 'float))
-    (push-component!
-     (new-component! (component-name 'float)
-                     group
-                     terminal-render
-                     (component-functions group)))))
+(define (raise-terminal-components!)
+  (for-each
+   (lambda (direction)
+     (define group (terminal-get direction))
+     (define term (terminal-active-term direction))
+     (when (and group
+                (unbox (TerminalTabs-pushed? group))
+                term
+                (unbox (Terminal-active term)))
+       (pop-last-component! (component-name direction))
+       (push-component!
+        (new-component! (component-name direction)
+                        group
+                        terminal-render
+                        (component-functions group)))))
+   '(bottom right float)))
 
 (define terminal-cycle-order '(#f right bottom))
 
@@ -461,18 +456,25 @@
            (eq? *last-direction* 'right))
        *last-direction*]
       [else 'bottom]))
-  (define current-size
-    (max 1 (- (terminal-current-dock-size direction) 1)))
+  (define current-dock (terminal-current-dock-size direction))
+  (define current-size (max 1 (- current-dock 1)))
   (define limit (terminal-resize-limit direction
                                        (if (eq? direction 'bottom) 24 80)))
   (define resized (min limit (max 1 (+ current-size delta))))
   (if (eq? direction 'bottom)
-      (set! *terminal-height* resized)
+      (let* ([dock-size (+ resized 1)]
+             [total-height (max dock-size
+                                  (+ (default-editor-height) 1
+                                      (if (terminal-visible? 'bottom) current-dock 0)))])
+
+        (set! *terminal-height-ratio* (cons dock-size total-height)))
       (set! *terminal-width* resized))
   (let ([group (terminal-get direction)])
     (when group
       (set-box! (TerminalTabs-dock-size group)
-                (terminal-dock-size direction))))
+                (if (eq? direction 'bottom)
+                    (+ resized 1)
+                    (terminal-dock-size direction)))))
   (helix.redraw))
 
 (define (terminal-focus . args)
@@ -603,9 +605,9 @@
     (define state (terminal-tabs-active-term group))
     (if (and state (unbox (Terminal-active state)))
         (cond
-          [(eq? direction 'right) (render-right-terminal group state rect frame)]
+          [(eq? direction 'right) (render-right-terminal group state (right-terminal-rect rect) frame)]
           [(eq? direction 'float) (render-float-terminal group state rect frame)]
-          [else (render-bottom-terminal group state rect frame)])
+          [else (render-bottom-terminal group state (bottom-terminal-rect group rect) frame)])
           void)))
 
 
@@ -651,6 +653,39 @@
   (if group
       (unbox (TerminalTabs-dock-size group))
       (terminal-dock-size direction)))
+
+(define (terminal-bottom-dock-size)
+  (if (terminal-visible? 'bottom)
+      (terminal-current-dock-size 'bottom)
+      0))
+
+(define (terminal-right-dock-size)
+  (if (terminal-visible? 'right)
+      (terminal-current-dock-size 'right)
+      0))
+
+(define (sync-editor-bottom-clip!)
+  (set-editor-clip-bottom! (terminal-bottom-dock-size)))
+
+(define (bottom-terminal-rect group rect)
+  (define desired-dock-size (bottom-dock-size-from (area-height rect)))
+  (unless (= desired-dock-size (unbox (TerminalTabs-dock-size group)))
+    (set-box! (TerminalTabs-dock-size group) desired-dock-size)
+    (schedule-terminal-redraw!))
+  (define width (max 0 (- (area-width rect) (terminal-right-dock-size))))
+  (define height (min (area-height rect) (unbox (TerminalTabs-dock-size group))))
+  (sync-editor-bottom-clip!)
+  (area (area-x rect)
+        (+ (area-y rect) (- (area-height rect) height))
+        width
+        height))
+
+(define (right-terminal-rect rect)
+  (define width (min (area-width rect) (terminal-right-dock-size)))
+  (area (+ (area-x rect) (- (area-width rect) width))
+        (area-y rect)
+        width
+        (area-height rect)))
 
 (define (bottom-border-row fallback)
   (define term (terminal-active-term 'bottom))
@@ -1855,7 +1890,7 @@
       (begin
         (new-terminal-tab 'float)
         (focus-terminal! 'float)
-        (raise-float!))
+        (raise-terminal-components!))
       (show-terminal 'float)))
 
 (define (toggle-terminal direction)
@@ -1879,6 +1914,11 @@
     (when (and group (unbox (TerminalTabs-pushed? group)))
       (pop-last-component! (component-name direction))
       (set-box! (TerminalTabs-pushed? group) #f))
+
+    (when (eq? direction 'bottom)
+      (sync-editor-bottom-clip!))
+
+    (raise-terminal-components!)
 
     (when was-focused?
       (when (eq? *focused-direction* direction)
@@ -1913,9 +1953,14 @@
                   (when (unbox (TerminalTabs-pushed? group))
                     (pop-last-component! (component-name direction))
                     (set-box! (TerminalTabs-pushed? group) #f))
-                  (terminal-remove! direction)
-                  (when was-focused?
-                    (when (eq? *focused-direction* direction)
+                    (terminal-remove! direction)
+                    (when (eq? direction 'bottom)
+                      (sync-editor-bottom-clip!))
+                    (raise-terminal-components!)
+                    (when was-focused?
+
+                     (when (eq? *focused-direction* direction)
+
                       (set! *focused-direction* #f))
                     (restore-editor-cursor!)
                     (auto-reload-editor!)))
