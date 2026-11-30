@@ -2062,6 +2062,25 @@
        (substring path (+ i 1) (string-length path))]
       [else (loop (- i 1))])))
 
+(define (terminal-decode-escapes text)
+  (let loop ([chars (string->list text)] [acc '()])
+    (cond
+      [(null? chars) (list->string (reverse acc))]
+      [(and (char=? (car chars) #\\) (pair? (cdr chars)))
+       (define next (cadr chars))
+       (define decoded
+         (cond
+           [(char=? next #\r) (integer->char 13)]
+           [(char=? next #\n) (integer->char 10)]
+           [(char=? next #\t) (integer->char 9)]
+           [(char=? next #\e) (integer->char 27)]
+           [(char=? next #\\) #\\]
+           [else #f]))
+       (if decoded
+           (loop (cddr chars) (cons decoded acc))
+           (loop (cdr chars) (cons (car chars) acc)))]
+      [else (loop (cdr chars) (cons (car chars) acc))])))
+
 (define (terminal-exec-in direction command)
   (define result (expand command))
   (if (not (hash-ref result 'ok))
@@ -2075,7 +2094,7 @@
             (when term
               (pty-write
                 (Terminal-pty term)
-                (string-append command "\r"))
+                (terminal-decode-escapes command))
               (helix.redraw))))))))
 
 (define (terminal-exec-command args)
