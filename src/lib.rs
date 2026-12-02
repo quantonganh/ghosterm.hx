@@ -39,6 +39,7 @@ const ATTR_UNDERLINE: u16 = 1 << 8;
 const SELECTION_BIAS: isize = 1_000_000;
 const RENDER_HOLD_TIMEOUT: Duration = Duration::from_secs(1);
 const TERMINAL_FRAME_INTERVAL: Duration = Duration::from_millis(16);
+const MAX_READ_BYTES_PER_POLL: usize = 64 * 1024;
 
 thread_local! {
     static LAST_TERMINAL_FRAME: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -426,9 +427,12 @@ impl Pty {
         async move {
             let mut guard = receiver.lock().await;
 
-            let mut buffer: Vec<u8> = Vec::new();
-            while let Ok(chunk) = guard.try_recv() {
-                buffer.extend_from_slice(&chunk);
+            let mut buffer: Vec<u8> = Vec::with_capacity(MAX_READ_BYTES_PER_POLL);
+            while buffer.len() < MAX_READ_BYTES_PER_POLL {
+                match guard.try_recv() {
+                    Ok(chunk) => buffer.extend_from_slice(&chunk),
+                    Err(_) => break,
+                }
             }
 
             if !buffer.is_empty() {

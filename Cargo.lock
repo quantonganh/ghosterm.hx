@@ -99,12 +99,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arrayvec"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23b62fc65de8e4e7f52534fb52b0f3ed04746ae267519eef2a83941e8085068b"
-
-[[package]]
 name = "as_derive_utils"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1195,17 +1189,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pretty"
-version = "0.12.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d22152487193190344590e4f30e219cf3fe140d9e7a3fdb683d82aa2c5f4156"
-dependencies = [
- "arrayvec",
- "typed-arena",
- "unicode-width 0.2.3",
-]
-
-[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1502,6 +1485,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
 
 [[package]]
+name = "spin"
+version = "0.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1515,8 +1504,8 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "steel-core"
-version = "0.8.2"
-source = "git+https://github.com/mattwparas/steel.git?rev=3a418c9ea586c1862a8c3a49d6a998436afc8957#3a418c9ea586c1862a8c3a49d6a998436afc8957"
+version = "0.8.3"
+source = "git+https://github.com/mattwparas/steel.git?rev=c8589e6f6f68cbdd806bebe8931c07e27576f27a#c8589e6f6f68cbdd806bebe8931c07e27576f27a"
 dependencies = [
  "abi_stable",
  "anyhow",
@@ -1573,8 +1562,8 @@ dependencies = [
 
 [[package]]
 name = "steel-derive"
-version = "0.8.2"
-source = "git+https://github.com/mattwparas/steel.git?rev=3a418c9ea586c1862a8c3a49d6a998436afc8957#3a418c9ea586c1862a8c3a49d6a998436afc8957"
+version = "0.8.3"
+source = "git+https://github.com/mattwparas/steel.git?rev=c8589e6f6f68cbdd806bebe8931c07e27576f27a#c8589e6f6f68cbdd806bebe8931c07e27576f27a"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1583,8 +1572,8 @@ dependencies = [
 
 [[package]]
 name = "steel-gen"
-version = "0.8.2"
-source = "git+https://github.com/mattwparas/steel.git?rev=3a418c9ea586c1862a8c3a49d6a998436afc8957#3a418c9ea586c1862a8c3a49d6a998436afc8957"
+version = "0.8.3"
+source = "git+https://github.com/mattwparas/steel.git?rev=c8589e6f6f68cbdd806bebe8931c07e27576f27a#c8589e6f6f68cbdd806bebe8931c07e27576f27a"
 dependencies = [
  "codegen",
  "serde",
@@ -1607,11 +1596,12 @@ dependencies = [
 
 [[package]]
 name = "steel-parser"
-version = "0.8.2"
-source = "git+https://github.com/mattwparas/steel.git?rev=3a418c9ea586c1862a8c3a49d6a998436afc8957#3a418c9ea586c1862a8c3a49d6a998436afc8957"
+version = "0.8.3"
+source = "git+https://github.com/mattwparas/steel.git?rev=c8589e6f6f68cbdd806bebe8931c07e27576f27a#c8589e6f6f68cbdd806bebe8931c07e27576f27a"
 dependencies = [
  "compact_str",
  "dashmap",
+ "hashbrown 0.17.1",
  "lasso",
  "log",
  "num-bigint",
@@ -1619,26 +1609,28 @@ dependencies = [
  "num-traits",
  "once_cell",
  "ordered-float",
- "pretty",
  "rustc-hash",
  "serde",
  "smallvec",
+ "spin",
  "thin-vec",
+ "unicode-width 0.2.3",
 ]
 
 [[package]]
 name = "steel-quickscope"
-version = "0.3.2"
-source = "git+https://github.com/mattwparas/steel.git?rev=3a418c9ea586c1862a8c3a49d6a998436afc8957#3a418c9ea586c1862a8c3a49d6a998436afc8957"
+version = "0.3.3"
+source = "git+https://github.com/mattwparas/steel.git?rev=c8589e6f6f68cbdd806bebe8931c07e27576f27a#c8589e6f6f68cbdd806bebe8931c07e27576f27a"
 dependencies = [
  "indexmap 2.14.2",
+ "rustc-hash",
  "smallvec",
 ]
 
 [[package]]
 name = "steel-rc"
-version = "0.8.2"
-source = "git+https://github.com/mattwparas/steel.git?rev=3a418c9ea586c1862a8c3a49d6a998436afc8957#3a418c9ea586c1862a8c3a49d6a998436afc8957"
+version = "0.8.3"
+source = "git+https://github.com/mattwparas/steel.git?rev=c8589e6f6f68cbdd806bebe8931c07e27576f27a#c8589e6f6f68cbdd806bebe8931c07e27576f27a"
 dependencies = [
  "dashmap",
  "parking_lot 0.12.5",

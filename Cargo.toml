@@ -8,7 +8,7 @@ name = "ghosterm"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-steel-core = { git = "https://github.com/mattwparas/steel.git", rev = "3a418c9ea586c1862a8c3a49d6a998436afc8957", features = [
+steel-core = { git = "https://github.com/mattwparas/steel.git", rev = "c8589e6f6f68cbdd806bebe8931c07e27576f27a", features = [
     "anyhow",
     "dylibs",
     "sync",
