@@ -48,11 +48,9 @@
                           vte/scroll-prompt-down))
 
 (provide terminal
-
+         terminal-send-text
          terminal-cycle
          terminal-focus
-         terminal-run
-         terminal-run-config
          terminal-toggle
          terminal-copy-mode
          terminal-bottom-dock-size
@@ -128,6 +126,12 @@
       (bottom-dock-size-from (+ (default-editor-height) 1))))
 
 (define (terminal . args)
+  (terminal-dispatch terminal-run-in args))
+
+(define (terminal-send-text . args)
+  (terminal-dispatch terminal-send-text-in args))
+
+(define (terminal-dispatch action args)
   (define direction (direction-argument args 'bottom))
   (define rest (command-arguments args))
   (if (eq? direction 'float)
@@ -139,11 +143,10 @@
         (when height (set! *float-height* height))
         (if (null? command-args)
             (show-terminal direction)
-            (terminal-exec-in direction
-                              (terminal-exec-command command-args))))
+            (action direction (terminal-join-command command-args))))
       (if (null? rest)
           (show-terminal direction)
-          (terminal-exec-in direction (terminal-exec-command rest)))))
+          (action direction (terminal-join-command rest)))))
 
 (define (parse-size-options args)
   (let loop ([args args] [width #f] [height #f])
@@ -2016,72 +2019,13 @@
       #:insert (list-ref *editor-cursor-shapes* 1)
       #:select (list-ref *editor-cursor-shapes* 2))))
 
-(define terminal-run-config
-  '(
-    ("rust"
-      ("main.rs" . "cargo run")
-      ("*" . "cargo build"))
+(define (terminal-run-in direction command)
+  (terminal-write-in direction command "\r"))
 
-    ("go"
-      ("main.go" . "go run *.go")
-      ("*" . "go build"))
-    ))
+(define (terminal-send-text-in direction command)
+  (terminal-write-in direction command ""))
 
-(define (terminal-run language buffer-name)
-  (define language* (terminal-expand-argument language))
-  (define buffer-name* (terminal-expand-argument buffer-name))
-  (define command (terminal-run-command language* buffer-name*))
-  (if command
-      (terminal-exec-in 'bottom command)
-      (set-terminal-message!
-        (string-append "No run command configured for " language*))))
-
-(define (terminal-expand-argument value)
-  (let ([result (expand value)])
-    (if (hash-ref result 'ok)
-        (hash-ref result 'text)
-        value)))
-
-(define (terminal-run-command language buffer-name)
-  (define basename (path-basename buffer-name))
-
-  (define language-config
-    (assoc language terminal-run-config))
-
-  (and language-config
-       (let* ([rules (cdr language-config)]
-              [rule (or (assoc basename rules)
-                        (assoc "*" rules))])
-         (and rule (cdr rule)))))
-
-(define (path-basename path)
-  (let loop ([i (- (string-length path) 1)])
-    (cond
-      [(< i 0) path]
-      [(char=? (string-ref path i) #\/)
-       (substring path (+ i 1) (string-length path))]
-      [else (loop (- i 1))])))
-
-(define (terminal-decode-escapes text)
-  (let loop ([chars (string->list text)] [acc '()])
-    (cond
-      [(null? chars) (list->string (reverse acc))]
-      [(and (char=? (car chars) #\\) (pair? (cdr chars)))
-       (define next (cadr chars))
-       (define decoded
-         (cond
-           [(char=? next #\r) (integer->char 13)]
-           [(char=? next #\n) (integer->char 10)]
-           [(char=? next #\t) (integer->char 9)]
-           [(char=? next #\e) (integer->char 27)]
-           [(char=? next #\\) #\\]
-           [else #f]))
-       (if decoded
-           (loop (cddr chars) (cons decoded acc))
-           (loop (cdr chars) (cons (car chars) acc)))]
-      [else (loop (cdr chars) (cons (car chars) acc))])))
-
-(define (terminal-exec-in direction command)
+(define (terminal-write-in direction command suffix)
   (define result (expand command))
   (if (not (hash-ref result 'ok))
     (set-terminal-message! (hash-ref result 'error))
@@ -2094,10 +2038,10 @@
             (when term
               (pty-write
                 (Terminal-pty term)
-                (terminal-decode-escapes command))
+                (string-append command suffix))
               (helix.redraw))))))))
 
-(define (terminal-exec-command args)
+(define (terminal-join-command args)
   (string-join args " "))
 
 (define (mouse-inside-terminal? state event)
