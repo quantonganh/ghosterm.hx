@@ -2036,9 +2036,16 @@
           (show-terminal direction)
           (let ([term (terminal-active-term direction)])
             (when term
-              (pty-write
-                (Terminal-pty term)
-                (string-append command suffix))
+              (let ([status
+                      (vte/paste (Terminal-vte term) command)])
+                (cond
+                  [(string=? status "rejected")
+                    (set-terminal-message! "Unsafe paste rejected")]
+                  [(string=? status "error")
+                    (set-terminal-message! "Paste failed")]
+                  [else
+                    (unless (string=? suffix "")
+                      (pty-write (Terminal-pty term) suffix))]))
               (helix.redraw))))))))
 
 (define (terminal-join-command args)
