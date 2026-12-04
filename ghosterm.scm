@@ -47,7 +47,8 @@
                           vte/scroll-prompt-up
                           vte/scroll-prompt-down))
 
-(provide terminal
+(provide term
+         terminal
          terminal-send-text
          terminal-cycle
          terminal-focus
@@ -127,6 +128,8 @@
 
 (define (terminal . args)
   (terminal-dispatch terminal-run-in args))
+
+(define term terminal)
 
 (define (terminal-send-text . args)
   (terminal-dispatch terminal-send-text-in args))
