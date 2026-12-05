@@ -97,28 +97,32 @@ Load the plugin by adding the following line to `~/.config/helix/init.scm`:
 
 # Usage
 
-Ghosterm currently provides the following command:
-
-- `:terminal`: open a new terminal
-- `:terminal-toggle`: toggle the terminal
-- `Ctrl-\`: toggle focus between the editor and the terminal
-- `:terminal-run`: run the current code base on the file extension
-- `:terminal-exec`: execute a command
-
-## Run configuration
-
-Define project run configurations using file extensions:
-
-```scheme
-(define run-config
-  '(
-    ("go" "go run *.go")
-    ("rs" "cargo run")
-    ))
 ```
+"Ghosterm commands"
 
-For example, when the current file has a `.go` extension, `:terminal-run` executes `go run *.go`.
+":ghosterm                            Show this help"
+":term [bottom|right|float] [cmd...]  Open terminal (and run command)"
+":terminal ...                        Alias of :term"
+":terminal-send-text [dir] <text>     Paste text into terminal"
+":terminal-focus [dir]                Focus/unfocus terminal"
+":terminal-toggle [dir]               Toggle terminal"
+":terminal-cycle                      Cycle terminal tabs"
+":terminal-copy-mode [dir]            Enter/exit copy mode"
+":terminal-bottom-dock-size           Return bottom dock size"
+":terminal-right-dock-size            Return right dock size"
 
-## Navigation from build output
+"Keys (global)"
+"Ctrl+/           Toggle bottom terminal"
+"Ctrl+\\          Toggle right terminal"
+"Ctrl+f           Toggle float terminal"
+"Ctrl+] / Ctrl+5  Cycle to next visible terminal"
+"Ctrl+[           Cycle to previous visible terminal"
+"Ctrl+- / Ctrl++  Resize focused (bottom/right) terminal"
+"Ctrl+t           New float tab (when float focused)"
 
-After running a build or linter, you can click a file path to open the file at the relevant line.
+"Keys (inside terminal)"
+"Alt+n / Alt+p Next/prev tab"
+"Alt+1..9      Select tab"
+"Ctrl+x        Copy mode (hjkl, v/V, y, Esc)"
+"Mouse         Click focuses; click file:line opens in editor"))
+```
