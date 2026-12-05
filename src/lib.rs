@@ -484,6 +484,16 @@ impl Pty {
         pgid > 0 && self.shell_pgid == Some(pgid as i32)
     }
 
+    #[cfg(not(unix))]
+    fn foreground_pgid(&self) -> RResult<FFIValue, RBoxError> {
+        RResult::ROk(FFIValue::BoolV(false))
+    }
+
+    #[cfg(not(unix))]
+    fn foreground_is_shell(&self) -> bool {
+        false
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn foreground_title(&self) -> String {
         let Some(fd) = self.master.as_raw_fd() else {
