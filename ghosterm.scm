@@ -55,7 +55,8 @@
          terminal-toggle
          terminal-copy-mode
          terminal-bottom-dock-size
-         terminal-right-dock-size)
+         terminal-right-dock-size
+         ghosterm)
 
 (define *terminal-message* "")
 (define *terminal-message-generation* 0)
@@ -133,6 +134,120 @@
 
 (define (terminal-send-text . args)
   (terminal-dispatch terminal-send-text-in args))
+
+(define (ghosterm . args)
+  (define requested (if (null? args) #f (car args)))
+  (define lines (ghosterm-help-lines requested))
+  (if lines
+      (show-ghosterm-help! lines)
+      (set-terminal-message!
+       (string-append "ghosterm: unknown command "
+                      (cond
+                        [(string? requested) requested]
+                        [else ""])))))
+
+(define *ghosterm-help-lines*
+  (list
+   "Ghosterm commands"
+   ""
+   ":ghosterm                            Show this help"
+   ":term [bottom|right|float] [cmd...]  Open terminal (and run command)"
+   ":terminal ...                        Alias of :term"
+   ":terminal-send-text [dir] <text>     Paste text into terminal"
+   ":terminal-focus [dir]                Focus/unfocus terminal"
+   ":terminal-toggle [dir]               Toggle terminal"
+   ":terminal-cycle                      Cycle terminal tabs"
+   ":terminal-copy-mode [dir]            Enter/exit copy mode"
+   ":terminal-bottom-dock-size           Return bottom dock size"
+   ":terminal-right-dock-size            Return right dock size"
+   ""
+   "Keys (global)"
+   "Ctrl+/           Toggle bottom terminal"
+   "Ctrl+\\           Toggle right terminal"
+   "Ctrl+f           Toggle float terminal"
+   "Ctrl+] / Ctrl+5  Cycle to next visible terminal"
+   "Ctrl+[           Cycle to previous visible terminal"
+   "Ctrl+- / Ctrl++  Resize focused (bottom/right) terminal"
+   "Ctrl+t           New float tab (when float focused)"
+   ""
+   "Keys (inside terminal)"
+   "Alt+n / Alt+p Next/prev tab"
+   "Alt+1..9      Select tab"
+   "Ctrl+x        Copy mode (hjkl, v/V, y, Esc)"
+   "Mouse         Click focuses; click file:line opens in editor"))
+
+(define (ghosterm-help-lines requested)
+  (cond
+    [(not requested) *ghosterm-help-lines*]
+    [(or (equal? requested "help") (equal? requested "commands"))
+     *ghosterm-help-lines*]
+    [else #f]))
+
+(define (show-ghosterm-help! lines)
+  (push-component! (ghosterm-help-popup lines)))
+
+(define (ghosterm-help-popup lines)
+  (new-component!
+   "ghosterm-help"
+   lines
+   (lambda (lines rect frame)
+     (define max-width (max 1 (- (area-width rect) 6)))
+     (define width (min max-width (+ 2 (ghosterm-max-line-width lines))))
+     (define max-height (max 3 (- (area-height rect) 4)))
+     (define height (min max-height (+ 2 (length lines))))
+     (define x (max (area-x rect) (+ (area-x rect) (quotient (- (area-width rect) width) 2))))
+     (define y (max (area-y rect) (+ (area-y rect) (quotient (- (area-height rect) height) 2))))
+     (define pane (area x y width height))
+     (buffer/clear frame pane)
+     (block/render frame
+                   pane
+                   (make-block (theme->bg *helix.cx*)
+                               (terminal-border-active-style)
+                               "all"
+                               "rounded"))
+     (frame-set-string! frame
+                        (+ x 1)
+                        y
+                        " Ghosterm "
+                        (terminal-border-active-style))
+     (render-ghosterm-help-lines! frame
+                                  (+ x 1)
+                                  (+ y 1)
+                                  (max 1 (- width 2))
+                                  (max 1 (- height 2))
+                                  lines))
+   (hash "handle_event"
+         (lambda (_lines event)
+           (cond
+             [(key-event? event)
+              (pop-last-component-by-name! "ghosterm-help")
+              event-result/consume]
+             [(mouse-event? event)
+              (pop-last-component-by-name! "ghosterm-help")
+              event-result/consume]
+             [else event-result/ignore])))))
+
+(define (render-ghosterm-help-lines! frame x y width height lines)
+  (define style (style-fg (theme->bg *helix.cx*) (or (style->fg (theme->fg *helix.cx*)) Color/White)))
+  (let loop ([remaining lines]
+             [row y]
+             [count height])
+    (when (and (pair? remaining) (> count 0))
+      (frame-set-string! frame x row (ghosterm-fit-line (car remaining) width) style)
+      (loop (cdr remaining) (+ row 1) (- count 1)))))
+
+(define (ghosterm-fit-line line width)
+  (let ([text (if (string? line) line "")])
+    (if (<= (string-length text) width)
+        text
+        (substring text 0 width))))
+
+(define (ghosterm-max-line-width lines)
+  (let loop ([remaining lines] [best 0])
+    (if (null? remaining)
+        best
+        (loop (cdr remaining)
+              (max best (string-length (if (string? (car remaining)) (car remaining) "")))))))
 
 (define (terminal-dispatch action args)
   (define direction (direction-argument args 'bottom))
