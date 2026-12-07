@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::fs;
 use std::io::Write;
@@ -366,6 +367,35 @@ fn descendant_pids(root: i32) -> Vec<i32> {
     result
 }
 
+#[derive(Default)]
+struct Registry {
+    next_id: u64,
+    sessions: BTreeMap<u64, Session>,
+    groups: BTreeMap<String, GroupLayout>,
+}
+
+#[derive(Clone, Default)]
+struct GroupLayout {
+    active_tab: usize,
+    visible: bool,
+    dock_size: usize,
+}
+
+struct Session {
+    id: u64,
+    pty: Pty,
+    vte: VTerm,
+    read_generation: u64,
+    direction: String,
+    tab_index: usize,
+    rows: u16,
+    cols: u16,
+}
+
+thread_local! {
+    static REGISTRY: RefCell<Registry> = RefCell::new(Registry::default());
+}
+
 struct Pty {
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
@@ -580,8 +610,8 @@ impl Pty {
     }
 }
 
-impl Drop for Pty {
-    fn drop(&mut self) {
+impl Pty {
+    fn destroy(&mut self) {
         self.kill();
     }
 }
@@ -610,11 +640,499 @@ fn default_shell() -> String {
     std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string())
 }
 
-fn create_pty(shell: &str, rows: usize, cols: usize) -> RResult<FFIValue, RBoxError> {
-    match create_pty_impl(shell, rows, cols) {
-        Ok(pty) => RResult::ROk(pty.into_ffi_val().expect("Pty is always convertible")),
+fn session_create(shell: &str, rows: usize, cols: usize) -> RResult<FFIValue, RBoxError> {
+    match session_create_impl(shell, rows, cols) {
+        Ok(id) => RResult::ROk(FFIValue::IntV(id as isize)),
         Err(err) => RResult::RErr(to_rbox(err)),
     }
+}
+
+fn session_create_impl(shell: &str, rows: usize, cols: usize) -> Result<u64> {
+    let pty = create_pty_impl(shell, rows, cols)?;
+    let vte = VTerm::new(&pty, rows, cols)?;
+
+    REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        let id = registry.next_id;
+        registry.next_id = registry.next_id.saturating_add(1);
+
+        registry.sessions.insert(
+            id,
+            Session {
+                id,
+                pty,
+                vte,
+                read_generation: 0,
+                direction: String::new(),
+                tab_index: 0,
+                rows: rows.max(1) as u16,
+                cols: cols.max(1) as u16,
+            },
+        );
+
+        Ok(id)
+    })
+}
+
+fn session_attach(id: usize) -> RResult<FFIValue, RBoxError> {
+    REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let Some(s) = reg.sessions.get_mut(&(id as u64)) else {
+            return RResult::ROk(FFIValue::BoolV(false));
+        };
+        s.read_generation = s.read_generation.wrapping_add(1);
+        RResult::ROk(FFIValue::IntV(s.read_generation as isize))
+    })
+}
+
+fn direction_name(direction: usize) -> Option<&'static str> {
+    match direction {
+        0 => Some("bottom"),
+        1 => Some("right"),
+        2 => Some("float"),
+        _ => None,
+    }
+}
+
+fn direction_id(direction: &str) -> usize {
+    match direction {
+        "bottom" => 0,
+        "right" => 1,
+        "float" => 2,
+        _ => 0,
+    }
+}
+
+fn session_list() -> RResult<FFIValue, RBoxError> {
+    REGISTRY.with(|r| {
+        let registry = r.borrow();
+        let mut sessions = Vec::new();
+
+        for session in registry.sessions.values() {
+            sessions.push(FFIValue::Vector(
+                vec![
+                    FFIValue::IntV(session.id as isize),
+                    FFIValue::IntV(direction_id(&session.direction) as isize),
+                    FFIValue::IntV(session.tab_index as isize),
+                    FFIValue::IntV(session.rows as isize),
+                    FFIValue::IntV(session.cols as isize),
+                ]
+                .into(),
+            ));
+        }
+
+        RResult::ROk(FFIValue::Vector(sessions.into()))
+    })
+}
+
+fn session_set_layout(
+    id: usize,
+    direction: usize,
+    tab_index: usize,
+) -> RResult<FFIValue, RBoxError> {
+    let Some(direction) = direction_name(direction) else {
+        return RResult::RErr(to_rbox("invalid terminal direction"));
+    };
+
+    REGISTRY.with(|r| {
+        let mut registry = r.borrow_mut();
+
+        let Some(session) = registry.sessions.get_mut(&(id as u64)) else {
+            return RResult::RErr(to_rbox("unknown session"));
+        };
+
+        session.direction = direction.to_string();
+        session.tab_index = tab_index;
+
+        RResult::ROk(FFIValue::Void)
+    })
+}
+
+fn layout_list() -> RResult<FFIValue, RBoxError> {
+    REGISTRY.with(|r| {
+        let registry = r.borrow();
+        let mut groups = Vec::new();
+
+        for (direction, group) in &registry.groups {
+            groups.push(FFIValue::Vector(
+                vec![
+                    FFIValue::IntV(direction_id(direction) as isize),
+                    FFIValue::IntV(group.active_tab as isize),
+                    FFIValue::IntV(if group.visible { 1 } else { 0 }),
+                    FFIValue::IntV(group.dock_size as isize),
+                ]
+                .into(),
+            ));
+        }
+
+        RResult::ROk(FFIValue::Vector(groups.into()))
+    })
+}
+
+fn layout_set_group(
+    direction: usize,
+    active_tab: usize,
+    visible: bool,
+    dock_size: usize,
+) -> RResult<FFIValue, RBoxError> {
+    let Some(direction) = direction_name(direction) else {
+        return RResult::RErr(to_rbox("invalid terminal direction"));
+    };
+
+    REGISTRY.with(|r| {
+        let mut registry = r.borrow_mut();
+
+        registry.groups.insert(
+            direction.to_string(),
+            GroupLayout {
+                active_tab,
+                visible,
+                dock_size,
+            },
+        );
+
+        RResult::ROk(FFIValue::Void)
+    })
+}
+
+fn layout_remove_group(direction: usize) {
+    let Some(direction) = direction_name(direction) else {
+        return;
+    };
+
+    REGISTRY.with(|r| {
+        r.borrow_mut().groups.remove(direction);
+    });
+}
+
+fn session_current(id: usize, generation: usize) -> bool {
+    REGISTRY.with(|r| {
+        r.borrow()
+            .sessions
+            .get(&(id as u64))
+            .is_some_and(|s| s.read_generation == generation as u64)
+    })
+}
+
+fn session_scroll_bottom(id: usize) -> RResult<FFIValue, RBoxError> {
+    REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let Some(s) = reg.sessions.get_mut(&(id as u64)) else {
+            return RResult::RErr(to_rbox("unknown session"));
+        };
+        s.vte.scroll_bottom();
+        RResult::ROk(FFIValue::Void)
+    })
+}
+
+fn session_scroll_top(id: usize) -> RResult<FFIValue, RBoxError> {
+    REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let Some(s) = reg.sessions.get_mut(&(id as u64)) else {
+            return RResult::RErr(to_rbox("unknown session"));
+        };
+        s.vte.scroll_top();
+        RResult::ROk(FFIValue::Void)
+    })
+}
+
+fn session_scroll_up(id: usize, amount: isize) -> RResult<FFIValue, RBoxError> {
+    REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let Some(s) = reg.sessions.get_mut(&(id as u64)) else {
+            return RResult::RErr(to_rbox("unknown session"));
+        };
+        s.vte.scroll_up(amount);
+        RResult::ROk(FFIValue::Void)
+    })
+}
+
+fn session_scroll_down(id: usize, amount: isize) -> RResult<FFIValue, RBoxError> {
+    REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let Some(s) = reg.sessions.get_mut(&(id as u64)) else {
+            return RResult::RErr(to_rbox("unknown session"));
+        };
+        s.vte.scroll_down(amount);
+        RResult::ROk(FFIValue::Void)
+    })
+}
+
+fn session_scroll_prompt_up(id: usize) -> RResult<FFIValue, RBoxError> {
+    REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let Some(s) = reg.sessions.get_mut(&(id as u64)) else {
+            return RResult::RErr(to_rbox("unknown session"));
+        };
+        s.vte.scroll_prompt_up();
+        RResult::ROk(FFIValue::Void)
+    })
+}
+
+fn session_scroll_prompt_down(id: usize) -> RResult<FFIValue, RBoxError> {
+    REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let Some(s) = reg.sessions.get_mut(&(id as u64)) else {
+            return RResult::RErr(to_rbox("unknown session"));
+        };
+        s.vte.scroll_prompt_down();
+        RResult::ROk(FFIValue::Void)
+    })
+}
+
+fn session_scroll_offset(id: usize) -> isize {
+    REGISTRY.with(|r| {
+        r.borrow()
+            .sessions
+            .get(&(id as u64))
+            .map(|s| s.vte.scroll_offset())
+            .unwrap_or(0)
+    })
+}
+
+fn session_write(id: usize, data: String) -> bool {
+    REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let Some(s) = reg.sessions.get_mut(&(id as u64)) else {
+            return false;
+        };
+        s.pty.send_command(&data)
+    })
+}
+
+fn session_cursor_x(id: usize) -> isize {
+    REGISTRY.with(|r| {
+        r.borrow()
+            .sessions
+            .get(&(id as u64))
+            .map(|s| s.vte.cursor_x())
+            .unwrap_or(0)
+    })
+}
+
+fn session_cursor_y(id: usize) -> isize {
+    REGISTRY.with(|r| {
+        r.borrow()
+            .sessions
+            .get(&(id as u64))
+            .map(|s| s.vte.cursor_y())
+            .unwrap_or(0)
+    })
+}
+
+fn session_cursor_visible(id: usize) -> bool {
+    REGISTRY.with(|r| {
+        r.borrow()
+            .sessions
+            .get(&(id as u64))
+            .map(|s| s.vte.cursor_visible())
+            .unwrap_or(false)
+    })
+}
+
+fn session_mouse_event(id: usize, button: isize, x: isize, y: isize) -> String {
+    REGISTRY.with(|r| {
+        r.borrow()
+            .sessions
+            .get(&(id as u64))
+            .map(|s| s.vte.mouse_event(button, x, y))
+            .unwrap_or_default()
+    })
+}
+
+fn session_screen_row_text(id: usize, row: isize, start: isize, end: isize) -> String {
+    REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let Some(s) = reg.sessions.get_mut(&(id as u64)) else {
+            return String::new();
+        };
+        s.vte.screen_row_text(row, start, end)
+    })
+}
+
+fn session_row_text(id: usize, target_row: isize, cols: isize) -> String {
+    REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let Some(s) = reg.sessions.get_mut(&(id as u64)) else {
+            return String::new();
+        };
+        let cols = cols.max(0) as usize;
+        let mut cells = vec![" ".to_string(); cols];
+        s.vte.reset_iterator();
+        while s.vte.advance_iterator() {
+            let y = s.vte.iter_y();
+            let x = s.vte.iter_x();
+            if y == target_row && x >= 0 && (x as usize) < cols {
+                let text = s.vte.iter_cell_str();
+                if !text.is_empty() {
+                    cells[x as usize] = text;
+                }
+            }
+        }
+        cells.concat()
+    })
+}
+
+fn session_render_runs(
+    id: usize,
+    has_selection: bool,
+    x1: isize,
+    y1: isize,
+    x2: isize,
+    y2: isize,
+) -> RResult<FFIValue, RBoxError> {
+    REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let Some(s) = reg.sessions.get_mut(&(id as u64)) else {
+            return RResult::ROk(FFIValue::Vector(RVec::new()));
+        };
+        let values = s.vte.render_runs(
+            has_selection,
+            x1.max(0) as usize,
+            y1.max(0) as usize,
+            x2.max(0) as usize,
+            y2.max(0) as usize,
+        );
+        RResult::ROk(FFIValue::Vector(values.into()))
+    })
+}
+
+fn session_read(id: usize) -> FfiFuture<RResult<FFIValue, RBoxError>> {
+    let receiver = REGISTRY.with(|r| {
+        r.borrow()
+            .sessions
+            .get(&(id as u64))
+            .map(|s| Arc::clone(&s.pty.receiver))
+    });
+
+    async move {
+        let Some(receiver) = receiver else {
+            return RResult::ROk(FFIValue::BoolV(false));
+        };
+
+        let mut guard = receiver.lock().await;
+
+        let mut buffer: Vec<u8> = Vec::with_capacity(MAX_READ_BYTES_PER_POLL);
+        while buffer.len() < MAX_READ_BYTES_PER_POLL {
+            match guard.try_recv() {
+                Ok(chunk) => buffer.extend_from_slice(&chunk),
+                Err(_) => break,
+            }
+        }
+
+        if !buffer.is_empty() {
+            return RResult::ROk(FFIValue::ByteVector(buffer.into()));
+        }
+
+        let next = guard.recv();
+        let timeout = futures_time::task::sleep(futures_time::time::Duration::from_millis(4));
+
+        futures::pin_mut!(next);
+
+        match futures::future::select(next, timeout).await {
+            Either::Left((Some(chunk), _)) => {
+                buffer.extend_from_slice(&chunk);
+                RResult::ROk(FFIValue::ByteVector(buffer.into()))
+            }
+            Either::Left((None, _)) => RResult::ROk(FFIValue::BoolV(false)),
+            Either::Right((_, pending)) => match pending.await {
+                Some(chunk) => RResult::ROk(FFIValue::ByteVector(chunk.into())),
+                None => RResult::ROk(FFIValue::BoolV(false)),
+            },
+        }
+    }
+    .into_ffi()
+}
+
+fn session_advance_bytes(id: usize, data: RVec<u8>) -> bool {
+    REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let Some(session) = reg.sessions.get_mut(&(id as u64)) else {
+            return false;
+        };
+        session.vte.advance_bytes(data)
+    })
+}
+
+fn session_alive(id: usize) -> bool {
+    REGISTRY.with(|r| {
+        r.borrow()
+            .sessions
+            .get(&(id as u64))
+            .is_some_and(|session| session.pty.alive())
+    })
+}
+
+fn session_destroy(id: usize) {
+    REGISTRY.with(|r| {
+        if let Some(mut session) = r.borrow_mut().sessions.remove(&(id as u64)) {
+            session.pty.destroy();
+        }
+    });
+}
+
+fn session_resize(id: usize, rows: usize, cols: usize) -> RResult<FFIValue, RBoxError> {
+    REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let Some(session) = reg.sessions.get_mut(&(id as u64)) else {
+            return RResult::RErr(to_rbox("unknown session"));
+        };
+        session.rows = rows.max(1) as u16;
+        session.cols = cols.max(1) as u16;
+        if let RResult::RErr(err) = session.pty.resize(rows, cols) {
+            return RResult::RErr(err);
+        }
+        session.vte.resize(rows, cols)
+    })
+}
+
+fn session_title(id: usize) -> String {
+    REGISTRY.with(|r| {
+        r.borrow()
+            .sessions
+            .get(&(id as u64))
+            .map(|s| s.vte.title())
+            .unwrap_or_default()
+    })
+}
+
+fn session_pwd(id: usize) -> String {
+    REGISTRY.with(|r| {
+        r.borrow()
+            .sessions
+            .get(&(id as u64))
+            .map(|s| s.vte.pwd())
+            .unwrap_or_default()
+    })
+}
+
+fn session_foreground_title(id: usize) -> String {
+    REGISTRY.with(|r| {
+        r.borrow()
+            .sessions
+            .get(&(id as u64))
+            .map(|s| s.pty.foreground_title())
+            .unwrap_or_default()
+    })
+}
+
+fn session_foreground_shell(id: usize) -> bool {
+    REGISTRY.with(|r| {
+        r.borrow()
+            .sessions
+            .get(&(id as u64))
+            .is_some_and(|s| s.pty.foreground_is_shell())
+    })
+}
+
+fn session_paste(id: usize, text: String) -> String {
+    REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let Some(session) = reg.sessions.get_mut(&(id as u64)) else {
+            return "error".to_string();
+        };
+        session.vte.paste(&text)
+    })
 }
 
 fn create_pty_impl(shell: &str, rows: usize, cols: usize) -> Result<Pty> {
@@ -1282,7 +1800,39 @@ fn create_module() -> FFIModule {
 
     module
         .register_fn("default-shell", default_shell)
-        .register_fn("create-pty", create_pty)
+        .register_fn("session-create", session_create)
+        .register_fn("session-list", session_list)
+        .register_fn("session-set-layout", session_set_layout)
+        .register_fn("layout-list", layout_list)
+        .register_fn("layout-set-group", layout_set_group)
+        .register_fn("layout-remove-group", layout_remove_group)
+        .register_fn("session-current?", session_current)
+        .register_fn("session-attach", session_attach)
+        .register_fn("session-scroll-bottom", session_scroll_bottom)
+        .register_fn("session-scroll-top", session_scroll_top)
+        .register_fn("session-scroll-up", session_scroll_up)
+        .register_fn("session-scroll-down", session_scroll_down)
+        .register_fn("session-scroll-prompt-up", session_scroll_prompt_up)
+        .register_fn("session-scroll-prompt-down", session_scroll_prompt_down)
+        .register_fn("session-scroll-offset", session_scroll_offset)
+        .register_fn("session-read", session_read)
+        .register_fn("session-advance-bytes", session_advance_bytes)
+        .register_fn("session-alive?", session_alive)
+        .register_fn("session-destroy", session_destroy)
+        .register_fn("session-resize", session_resize)
+        .register_fn("session-title", session_title)
+        .register_fn("session-pwd", session_pwd)
+        .register_fn("session-foreground-title", session_foreground_title)
+        .register_fn("session-foreground-shell?", session_foreground_shell)
+        .register_fn("session-paste", session_paste)
+        .register_fn("session-write", session_write)
+        .register_fn("session-cursor-x", session_cursor_x)
+        .register_fn("session-cursor-y", session_cursor_y)
+        .register_fn("session-cursor-visible?", session_cursor_visible)
+        .register_fn("session-mouse-event", session_mouse_event)
+        .register_fn("session-screen-row-text", session_screen_row_text)
+        .register_fn("session-row-text", session_row_text)
+        .register_fn("session-render-runs", session_render_runs)
         .register_fn("pty-write", Pty::send_command)
         .register_fn("pty-write-char", Pty::send_command_char)
         .register_fn("pty-resize", Pty::resize)

@@ -8,15 +8,39 @@
 
 (#%require-dylib "libghosterm"
                  (only-in default-shell
-                          create-pty
-                          pty-write
-                          pty-write-char
-                          pty-resize
-                          pty-kill
-                          pty-alive?
-                          pty-read
-                          pty-foreground-shell?
-                          pty-foreground-title
+                          session-advance-bytes
+                          session-alive?
+                          session-attach
+                          session-create
+                          session-list
+                          session-set-layout
+                          session-current?
+                          session-cursor-visible?
+                          session-cursor-x
+                          session-cursor-y
+                          session-destroy
+                          session-foreground-shell?
+                          session-foreground-title
+                          session-mouse-event
+                          session-paste
+                          session-pwd
+                          session-read
+                          session-render-runs
+                          session-resize
+                          session-row-text
+                          session-screen-row-text
+                          session-scroll-bottom
+                          session-scroll-down
+                          session-scroll-offset
+                          session-scroll-prompt-down
+                          session-scroll-prompt-up
+                          session-scroll-top
+                          session-scroll-up
+                          session-title
+                          session-write
+                          layout-list
+                          layout-set-group
+                          layout-remove-group
                           virtual-terminal
                           vte/advance-bytes
                           vte/resize
@@ -29,9 +53,6 @@
                           vte/iter-cell-bg
                           vte/iter-cell-attrs
                           vte/render-runs
-                          vte/cursor-x
-                          vte/cursor-y
-                          vte/cursor-visible?
                           ghosterm-frame-ready?
                           vte/title
                           vte/pwd
@@ -56,7 +77,8 @@
          terminal-copy-mode
          terminal-bottom-dock-size
          terminal-right-dock-size
-         ghosterm)
+         ghosterm
+         ghosterm-restore!)
 
 (define *terminal-message* "")
 (define *terminal-message-generation* 0)
@@ -314,6 +336,42 @@
 (define (terminal-put! direction term)
   (set! *terminals* (hash-insert *terminals* direction term)))
 
+(define (direction-id direction)
+  (cond
+    [(eq? direction 'bottom) 0]
+    [(eq? direction 'right) 1]
+    [(eq? direction 'float) 2]
+    [else 0]))
+
+(define (save-terminal-group! group)
+  (define direction (TerminalTabs-direction group))
+  (define tabs (terminal-tabs-list group))
+
+  ;; Persist tab order.
+  (let loop ([remaining tabs] [index 0])
+    (unless (null? remaining)
+      (session-set-layout
+       (Terminal-session-id (car remaining))
+       (direction-id direction)
+       index)
+      (loop (cdr remaining) (+ index 1))))
+
+  ;; Persist group state.
+  (layout-set-group
+   (direction-id direction)
+   (terminal-tabs-active-index group)
+   (and (terminal-active-term direction)
+        (unbox (Terminal-active (terminal-active-term direction))))
+   (unbox (TerminalTabs-dock-size group))))
+
+(define (save-all-terminal-layout!)
+  (for-each
+   (lambda (direction)
+     (define group (terminal-get direction))
+     (when group
+       (save-terminal-group! group)))
+   '(bottom right float)))
+
 (define (terminal-remove! direction)
   (set! *terminals* (hash-remove *terminals* direction)))
 
@@ -362,7 +420,8 @@
   (define tabs (terminal-tabs-list group))
   (set-box! (TerminalTabs-tabs group) (append tabs (list term)))
   (set-box! (TerminalTabs-active group) (length tabs))
-  (set-box! (Terminal-active term) #t))
+  (set-box! (Terminal-active term) #t)
+  (save-terminal-group! group))
 
 (define (replace-terminal-tab! group index term)
   (set-box! (TerminalTabs-tabs group)
@@ -381,9 +440,129 @@
     [(= index 0) (cdr items)]
     [else (cons (car items) (remove-list-at (cdr items) (- index 1)))]))
 
+(struct Terminal
+          (direction cursor session-id size focused? active kill-switch area
+                cursor-shown? selection copy-mode? copy-cursor copy-anchor
+                copy-selection-mode))
+
+(define (terminal-from-session direction session-id)
+  (Terminal direction
+            (position 0 0)
+            session-id
+             (box #f)
+             (box #f)
+             (box #f)
+             (box #f)
+             (box #f)
+              (box #f)
+              (box #f)
+              (box #f)
+              (position 0 0)
+              (position 0 0)
+              (box 'none)))
+
+(define (restore-terminal-session direction session-id)
+  (define term (terminal-from-session direction session-id))
+  (set-box! (Terminal-active term) #f)
+  term)
+
+(define (restore-terminal-group! direction sessions group-info)
+  (define active-index (list-ref group-info 1))
+  (define visible? (= (list-ref group-info 2) 1))
+  (define dock-size (list-ref group-info 3))
+
+  (define tabs
+    (map
+     (lambda (session)
+       (restore-terminal-session
+        direction
+        (list-ref session 0)))
+     sessions))
+
+  (when (pair? tabs)
+    (define safe-active-index
+      (min (max 0 active-index) (- (length tabs) 1)))
+
+    (define group
+      (TerminalTabs
+       direction
+       (box tabs)
+       (box safe-active-index)
+       (box #f)
+       (box (max 2 dock-size))))
+
+    (terminal-put! direction group)
+
+    ;; Only the selected tab is active.
+    (for-each
+     (lambda (term)
+       (set-box! (Terminal-active term) #f))
+     tabs)
+
+    (define active-term (terminal-tabs-active-term group))
+    (set-box! (Terminal-active active-term) visible?)
+
+    ;; Start a new reader generation for every surviving session.
+    (for-each terminal-loop tabs)
+
+    ;; Recreate the compositor component only if the group was visible.
+    (when visible?
+      (set-box! (TerminalTabs-pushed? group) #t)
+      (push-component!
+       (new-component!
+        (component-name direction)
+        group
+        terminal-render
+        (component-functions group))))))
+
+(define (restore-ghosterm!)
+  (define sessions (session-list))
+  (define groups (layout-list))
+
+  ;; Remove any stale UI components before rebuilding.
+  (for-each (lambda (direction) (pop-last-component-by-name! (component-name direction)))
+            '(bottom right float))
+  (pop-last-component-by-name! "ghosterm-global-keys")
+
+  (set! *terminals* (hash))
+
+  (set! *focused-direction* #f)
+  (set! *switch-back-direction* #f)
+
+  (for-each
+   (lambda (group-info)
+     (define direction
+       (case (list-ref group-info 0)
+         [(0) 'bottom]
+         [(1) 'right]
+         [(2) 'float]
+         [else #f]))
+
+     (when direction
+       (define group-sessions
+         (sort
+          (filter
+           (lambda (session)
+             (and (= (list-ref session 1)
+                     (direction-id direction))
+                  (session-alive? (list-ref session 0))))
+           sessions)
+          (lambda (a b) (< (list-ref a 2) (list-ref b 2)))))
+
+       (restore-terminal-group!
+        direction
+        group-sessions
+        group-info)))
+   groups)
+
+  (helix.redraw))
+
+(define (make-terminal direction shell rows cols)
+  (terminal-from-session direction (session-create shell rows cols)))
+
 (define (terminal-reveal-prompt! term)
   (when term
-    (vte/scroll-bottom (Terminal-vte term))
+    (session-scroll-bottom (Terminal-session-id term))
     (helix.redraw)))
 
 (define (set-terminal-focused! term focused?)
@@ -392,7 +571,7 @@
       (set-box! (Terminal-focused? term) focused?)
       (when focused?
         (reset-copy-mode! term)
-        (vte/scroll-bottom (Terminal-vte term))))))
+        (session-scroll-bottom (Terminal-session-id term))))))
 
 (define (new-terminal-tab direction)
   (if (not (terminal-get direction))
@@ -424,6 +603,7 @@
             (set-box! (Terminal-active term) #t)
             (when was-focused?
               (set-terminal-focused! term #t))
+            (save-terminal-group! group)
             (helix.redraw)))))))
 
 (define (switch-terminal-tab-relative direction delta)
@@ -462,6 +642,7 @@
     (set! term (terminal-tabs-active-term group)))
 
   (set-box! (Terminal-active term) #t)
+  (save-terminal-group! group)
   (focus-terminal! direction)
 
   (define was-pushed? (unbox (TerminalTabs-pushed? group)))
@@ -478,9 +659,21 @@
 
   (helix.redraw))
 
+(define (terminal-placement group)
+  (define direction (TerminalTabs-direction group))
+  (cond
+    ;; Right first (order 0), bottom second (order 1) so bottom docks left of right.
+    [(eq? direction 'right)
+     (dock 'right (max 2 (unbox (TerminalTabs-dock-size group))))]
+    [(eq? direction 'bottom)
+     (dock 'bottom (max 2 (unbox (TerminalTabs-dock-size group))) #:order 1)]
+    [else #f]))
+
 (define (component-functions _group)
-  (hash-insert (hash-insert (hash) "handle_event" terminal-event-handler)
-               "cursor" terminal-cursor-handler))
+  (hash "handle_event" terminal-event-handler
+        "cursor" terminal-cursor-handler
+        "placement" terminal-placement
+        "restore" 'ghosterm-restore!))
 
 (define (terminal-loop-alive? term)
   (and term (not (unbox (Terminal-kill-switch term)))))
@@ -595,7 +788,8 @@
       (set-box! (TerminalTabs-dock-size group)
                 (if (eq? direction 'bottom)
                     (+ resized 1)
-                    (terminal-dock-size direction)))))
+                    (terminal-dock-size direction)))
+      (save-terminal-group! group)))
   (helix.redraw))
 
 (define (terminal-focus . args)
@@ -660,65 +854,49 @@
     (helix.redraw))
   direction)
 
-(struct Terminal
-          (direction cursor pty vte size focused? active kill-switch area
-                cursor-shown? selection copy-mode? copy-cursor copy-anchor
-                copy-selection-mode))
-
-
-(define (make-terminal direction shell rows cols)
-  (define pty (create-pty shell rows cols))
-  (define vt (virtual-terminal pty rows cols))
-  (Terminal direction
-            (position 0 0)
-            pty
-            vt
-             (box #f)
-             (box #f)
-             (box #f)
-             (box #f)
-             (box #f)
-              (box #f)
-              (box #f)
-              (box #f)
-              (position 0 0)
-              (position 0 0)
-              (box 'none)))
-
-
-
 (define (terminal-loop term)
-  (define pty (Terminal-pty term))
-  (define vt (Terminal-vte term))
+  (define session-id (Terminal-session-id term))
+  (define generation (session-attach session-id))
+  (terminal-loop/read term session-id generation))
+
+(define (terminal-loop/read term session-id generation)
   (define kill-switch (Terminal-kill-switch term))
-  (if (unbox kill-switch)
+  (if (or (unbox kill-switch)
+          (not (session-current? session-id generation)))
       void
       (helix-await-callback
-       (pty-read pty)
+       (session-read session-id)
        (lambda (bytes)
-           (cond
-              [bytes
-               (when (copy-mode-active? term)
-                 (set! *terminal-message* "")
-                  (helix.redraw))
-                (reset-copy-mode! term)
-                (vte/advance-bytes vt bytes)
-                (request-terminal-redraw!)
-              (terminal-loop term)]
-            [(pty-alive? pty)
-             (terminal-loop term)]
-            [else
-             ;; Keep the final screen visible; the next show command will
-             ;; replace this component with a fresh shell.
-             (let ([was-focused? (unbox (Terminal-focused? term))])
-               (set-box! kill-switch #t)
-               (set-box! (Terminal-focused? term) #f)
-               (when (and was-focused?
-                          (eq? *focused-direction* (Terminal-direction term)))
-                 (set! *focused-direction* #f)
-                 (restore-editor-cursor!)
-                 (auto-reload-editor!))
-               (helix.redraw))])))))
+         (cond
+           [(not (session-current? session-id generation)) void]
+           [bytes
+            (when (copy-mode-active? term)
+              (set! *terminal-message* "")
+              (helix.redraw))
+            (reset-copy-mode! term)
+            (session-advance-bytes session-id bytes)
+            (request-terminal-redraw!)
+            ;; Yield so a flooding process cannot starve Helix input/render.
+            (enqueue-thread-local-callback
+             (lambda ()
+               (terminal-loop/read term session-id generation)))]
+           [(session-alive? session-id)
+            (enqueue-thread-local-callback
+             (lambda ()
+               (terminal-loop/read term session-id generation)))]
+           [else
+            ;; Keep the final screen visible; the next show command will
+            ;; replace this component with a fresh shell.
+            (let ([was-focused? (unbox (Terminal-focused? term))])
+              (set-box! kill-switch #t)
+              (set-box! (Terminal-focused? term) #f)
+              (when (and was-focused?
+                         (eq? *focused-direction* (Terminal-direction term)))
+                (set! *focused-direction* #f)
+                (restore-editor-cursor!)
+                (auto-reload-editor!))
+              (session-destroy session-id)
+              (helix.redraw))])))))
 
 (define (terminal-render group rect frame)
   (when group
@@ -726,14 +904,14 @@
     (define state (terminal-tabs-active-term group))
     (if (and state (unbox (Terminal-active state)))
         (cond
-          [(eq? direction 'right) (render-right-terminal group state (right-terminal-rect rect) frame)]
+          [(eq? direction 'right) (render-right-terminal group state rect frame)]
           [(eq? direction 'float) (render-float-terminal group state rect frame)]
-          [else (render-bottom-terminal group state (bottom-terminal-rect group rect) frame)])
-          void)))
+          [else (render-bottom-terminal group state rect frame)])
+        void)))
 
 
 
-(define (terminal-display-cursor state vt rows cols)
+(define (terminal-display-cursor state session-id rows cols)
   (if (unbox (Terminal-copy-mode? state))
       (let* ([cursor (Terminal-copy-cursor state)]
              [x (position-col cursor)]
@@ -741,9 +919,9 @@
         (and (>= x 0) (< x cols)
              (>= y 0) (< y rows)
              (list x y)))
-      (let ([x (vte/cursor-x vt)]
-            [y (vte/cursor-y vt)])
-        (and (vte/cursor-visible? vt)
+      (let ([x (session-cursor-x session-id)]
+            [y (session-cursor-y session-id)])
+        (and (session-cursor-visible? session-id)
              (>= x 0) (< x cols)
              (>= y 0) (< y rows)
              (list x y)))))
@@ -785,28 +963,7 @@
       (terminal-current-dock-size 'right)
       0))
 
-(define (sync-editor-bottom-clip!)
-  (set-editor-clip-bottom! (terminal-bottom-dock-size)))
-
-(define (bottom-terminal-rect group rect)
-  (define desired-dock-size (bottom-dock-size-from (area-height rect)))
-  (unless (= desired-dock-size (unbox (TerminalTabs-dock-size group)))
-    (set-box! (TerminalTabs-dock-size group) desired-dock-size)
-    (schedule-terminal-redraw!))
-  (define width (max 0 (- (area-width rect) (terminal-right-dock-size))))
-  (define height (min (area-height rect) (unbox (TerminalTabs-dock-size group))))
-  (sync-editor-bottom-clip!)
-  (area (area-x rect)
-        (+ (area-y rect) (- (area-height rect) height))
-        width
-        height))
-
-(define (right-terminal-rect rect)
-  (define width (min (area-width rect) (terminal-right-dock-size)))
-  (area (+ (area-x rect) (- (area-width rect) width))
-        (area-y rect)
-        width
-        (area-height rect)))
+;; Dock placement provides the pane rect directly.
 
 (define (bottom-border-row fallback)
   (define term (terminal-active-term 'bottom))
@@ -884,8 +1041,11 @@
     [(or (< (area-height pane) 2) (< (area-width pane) 1)) void]
 
     [else
-     (define vt (Terminal-vte state))
-     (define pty (Terminal-pty state))
+     ;; Keep dock size in sync with actual docked area.
+     (when (> (area-height pane) 0)
+       (set-box! (TerminalTabs-dock-size group) (area-height pane)))
+
+     (define session-id (Terminal-session-id state))
      (define focused (unbox (Terminal-focused? state)))
 
      (define text-rows (max 1 (- (area-height pane) 1)))
@@ -899,8 +1059,7 @@
      (unless (equal? (unbox (Terminal-size state)) target-size)
         (set-box! (Terminal-size state) target-size)
                 (reset-copy-mode! state)
-        (vte/resize vt text-rows cols)
-        (pty-resize pty text-rows cols)
+        (session-resize session-id text-rows cols)
 )
 
       (define theme-fg
@@ -934,12 +1093,12 @@
       (define x-offset (area-x pane))
       (define y-offset (+ (area-y pane) 1))
 
-      (render-terminal-cells! vt frame x-offset y-offset theme-fg theme-bg
+      (render-terminal-cells! session-id frame x-offset y-offset theme-fg theme-bg
                               (unbox (Terminal-selection state)))
 
       (define cursor (Terminal-cursor state))
 
-      (define cursor-pos (terminal-display-cursor state vt text-rows cols))
+      (define cursor-pos (terminal-display-cursor state session-id text-rows cols))
       (define cursor-shown? (and focused cursor-pos))
       (set-box! (Terminal-cursor-shown? state) cursor-shown?)
       (when cursor-shown?
@@ -948,13 +1107,13 @@
 
 
 (define (terminal-title state)
-  (define title (vte/title (Terminal-vte state)))
+  (define title (session-title (Terminal-session-id state)))
   (if (string=? title "")
-      (pty-foreground-title (Terminal-pty state))
+      (session-foreground-title (Terminal-session-id state))
       title))
 
 (define (terminal-cwd state)
-  (vte/pwd (Terminal-vte state)))
+  (session-pwd (Terminal-session-id state)))
 
 (define (tab-title-label index state pane count)
   (define title (terminal-title state))
@@ -1014,19 +1173,14 @@
 (define (render-right-terminal group state rect frame)
   (define pane rect)
 
-  (define desired-dock-size
-    (right-dock-size-from (+ (area-x pane) (area-width pane))))
-
-  (unless (= desired-dock-size (unbox (TerminalTabs-dock-size group)))
-    (set-box! (TerminalTabs-dock-size group) desired-dock-size)
-    (schedule-terminal-redraw!))
-
   (cond
     [(or (< (area-width pane) 2) (< (area-height pane) 1)) void]
 
     [else
-     (define vt (Terminal-vte state))
-     (define pty (Terminal-pty state))
+     (when (> (area-width pane) 0)
+       (set-box! (TerminalTabs-dock-size group) (area-width pane)))
+
+     (define session-id (Terminal-session-id state))
      (define focused (unbox (Terminal-focused? state)))
 
      (define text-cols (max 1 (- (area-width pane) 1)))
@@ -1038,8 +1192,7 @@
       (unless (equal? (unbox (Terminal-size state)) target-size)
         (set-box! (Terminal-size state) target-size)
         (reset-copy-mode! state)
-        (vte/resize vt text-rows text-cols)
-        (pty-resize pty text-rows text-cols))
+        (session-resize session-id text-rows text-cols))
 
 
       (define theme-fg
@@ -1064,14 +1217,14 @@
 
       (define y-offset (area-y pane))
 
-      (render-terminal-cells! vt frame x-offset y-offset theme-fg theme-bg
+      (render-terminal-cells! session-id frame x-offset y-offset theme-fg theme-bg
                               (unbox (Terminal-selection state)))
 
       (render-terminal-message! frame pane border-style)
 
       (define cursor (Terminal-cursor state))
 
-      (define cursor-pos (terminal-display-cursor state vt text-rows text-cols))
+      (define cursor-pos (terminal-display-cursor state session-id text-rows text-cols))
       (define cursor-shown? (and focused cursor-pos))
       (set-box! (Terminal-cursor-shown? state) cursor-shown?)
       (when cursor-shown?
@@ -1175,8 +1328,7 @@
     [(not pane) void]
 
     [else
-     (define vt (Terminal-vte term))
-     (define pty (Terminal-pty term))
+     (define session-id (Terminal-session-id term))
      (define focused (unbox (Terminal-focused? term)))
 
      (define text-rows (max 1 (- (area-height pane) 2)))
@@ -1188,8 +1340,7 @@
       (unless (equal? (unbox (Terminal-size term)) target-size)
         (set-box! (Terminal-size term) target-size)
         (reset-copy-mode! term)
-        (vte/resize vt text-rows text-cols)
-        (pty-resize pty text-rows text-cols))
+        (session-resize session-id text-rows text-cols))
 
 
      (define theme-fg
@@ -1220,11 +1371,11 @@
        (define y-offset (+ (area-y pane) 1))
 
        (when active?
-         (render-terminal-cells! vt frame x-offset y-offset theme-fg theme-bg
+         (render-terminal-cells! session-id frame x-offset y-offset theme-fg theme-bg
                                  (unbox (Terminal-selection term)))
 
          (define cursor (Terminal-cursor term))
-         (define cursor-pos (terminal-display-cursor term vt text-rows text-cols))
+         (define cursor-pos (terminal-display-cursor term session-id text-rows text-cols))
          (define cursor-shown? (and focused cursor-pos))
          (set-box! (Terminal-cursor-shown? term) cursor-shown?)
          (when cursor-shown?
@@ -1259,7 +1410,7 @@
 (define (render-int value)
   (inexact->exact (truncate value)))
 
-(define (render-terminal-cells! vt frame x-offset y-offset theme-fg theme-bg selection)
+(define (render-terminal-cells! session-id frame x-offset y-offset theme-fg theme-bg selection)
   (define has-selection (and selection #t))
   (define x1 (+ *render-selection-bias*
                  (if selection (render-int (list-ref selection 0)) 0)))
@@ -1269,7 +1420,7 @@
                  (if selection (render-int (list-ref selection 2)) 0)))
   (define y2 (+ *render-selection-bias*
                  (if selection (render-int (list-ref selection 3)) 0)))
-  (let loop ([values (vte/render-runs vt has-selection x1 y1 x2 y2)])
+  (let loop ([values (session-render-runs session-id has-selection x1 y1 x2 y2)])
     (unless (null? values)
       (let* ([x (car values)]
              [tail1 (cdr values)]
@@ -1419,7 +1570,7 @@
               (and c
                    (char=? c #\d)
                    (ghost-bit? (or (key-event-modifier event) 0) 1)
-                   (pty-foreground-shell? (Terminal-pty state)))))
+                   (session-foreground-shell? (Terminal-session-id state)))))
 
       (close-terminal-tab direction)
      event-result/consume]
@@ -1430,7 +1581,7 @@
 
      [(paste-event? event)
       (terminal-reveal-prompt! state)
-      (let ([status (vte/paste (Terminal-vte state) (paste-event-string event))])
+      (let ([status (session-paste (Terminal-session-id state) (paste-event-string event))])
         (cond
           [(string=? status "rejected")
            (set-terminal-message! "Unsafe paste rejected")]
@@ -1566,13 +1717,13 @@
 (define (install-global-keys!)
   (unless *global-keys-installed?*
     (set! *global-keys-installed?* #t)
+    (pop-last-component-by-name! "ghosterm-global-keys")
     (push-component!
      (new-component! "ghosterm-global-keys"
                      #f
                      #f
-                     (hash-insert (hash)
-                                  "handle_event"
-                                  terminal-global-key-handler)))))
+                     (hash "handle_event" terminal-global-key-handler
+                           "restore" 'ghosterm-restore!)))))
 
 (define (terminal-copy-mode-trigger? event)
   (and (key-event? event)
@@ -1652,10 +1803,10 @@
   (define size (copy-mode-size state))
   (define rows (car size))
   (define cols (car (cdr size)))
-  (define vt (Terminal-vte state))
+  (define session-id (Terminal-session-id state))
   (define anchor (Terminal-copy-anchor state))
-  (set-position-col! anchor (copy-mode-limit (vte/cursor-x vt) (- cols 1)))
-  (set-position-row! anchor (copy-mode-limit (vte/cursor-y vt) (- rows 1)))
+  (set-position-col! anchor (copy-mode-limit (session-cursor-x session-id) (- cols 1)))
+  (set-position-row! anchor (copy-mode-limit (session-cursor-y session-id) (- rows 1)))
   (set-box! (Terminal-copy-mode? state) #t)
   (set-box! (Terminal-copy-selection-mode state) 'none)
   (set-box! (Terminal-selection state) #f)
@@ -1665,7 +1816,7 @@
 
 (define (exit-copy-mode! state scroll-bottom?)
   (when scroll-bottom?
-    (vte/scroll-bottom (Terminal-vte state)))
+    (session-scroll-bottom (Terminal-session-id state)))
   (reset-copy-mode! state)
   (set-terminal-message! "")
   (helix.redraw))
@@ -1706,12 +1857,12 @@
 
 (define (copy-mode-scroll! state amount)
   (unless (= amount 0)
-    (define vt (Terminal-vte state))
-    (define before (vte/scroll-offset vt))
+    (define session-id (Terminal-session-id state))
+    (define before (session-scroll-offset session-id))
     (if (> amount 0)
-        (vte/scroll-down vt amount)
-        (vte/scroll-up vt (- amount)))
-    (shift-copy-positions-y! state (- before (vte/scroll-offset vt)))))
+        (session-scroll-down session-id amount)
+        (session-scroll-up session-id (- amount)))
+    (shift-copy-positions-y! state (- before (session-scroll-offset session-id)))))
 
 (define (copy-mode-move-vertical! state x y)
   (define rows (car (copy-mode-size state)))
@@ -1726,33 +1877,33 @@
      (set-copy-mode-position! state x y)]))
 
 (define (copy-mode-prompt-scroll! state up?)
-  (define vt (Terminal-vte state))
-  (define before (vte/scroll-offset vt))
+  (define session-id (Terminal-session-id state))
+  (define before (session-scroll-offset session-id))
   (if up?
-      (vte/scroll-prompt-up vt)
-      (vte/scroll-prompt-down vt))
-  (shift-copy-positions-y! state (- before (vte/scroll-offset vt))))
+      (session-scroll-prompt-up session-id)
+      (session-scroll-prompt-down session-id))
+  (shift-copy-positions-y! state (- before (session-scroll-offset session-id))))
 
 (define (copy-mode-scroll-edge! state top?)
-  (define vt (Terminal-vte state))
-  (define before (vte/scroll-offset vt))
+  (define session-id (Terminal-session-id state))
+  (define before (session-scroll-offset session-id))
   (define size (copy-mode-size state))
   (define rows (car size))
   (if top?
       (begin
-        (vte/scroll-top vt)
-        (shift-copy-positions-y! state (- before (vte/scroll-offset vt)))
+        (session-scroll-top session-id)
+        (shift-copy-positions-y! state (- before (session-scroll-offset session-id)))
         (set-copy-mode-position! state (car (copy-mode-position state)) 0))
       (begin
-        (vte/scroll-bottom vt)
-        (shift-copy-positions-y! state (- before (vte/scroll-offset vt)))
+        (session-scroll-bottom session-id)
+        (shift-copy-positions-y! state (- before (session-scroll-offset session-id)))
         (set-copy-mode-position! state
                                  (car (copy-mode-position state))
                                  (- rows 1)))))
 
 (define (copy-mode-line-text state y)
   (define cols (car (cdr (copy-mode-size state))))
-  (terminal-row-text (Terminal-vte state) y cols))
+  (terminal-row-text (Terminal-session-id state) y cols))
 
 (define (line-first-nonspace line cols)
   (let loop ([i 0])
@@ -1898,7 +2049,7 @@
     [else void]))
 
 (define (handle-key-event state event)
-  (define pty (Terminal-pty state))
+  (define session-id (Terminal-session-id state))
   (define mods (or (key-event-modifier event) 0))
   (define c (key-event-char event))
 
@@ -1911,59 +2062,59 @@
 
     [(and (or (key-event-backspace? event) (key-event-delete? event))
           (ghost-bit? mods 2))
-     (pty-write pty "\x1b;\x7f;")]
+     (session-write session-id "\x1b;\x7f;")]
 
-    [(key-event-backspace? event) (pty-write-char pty (integer->char 127))]
+    [(key-event-backspace? event) (session-write session-id (string (integer->char 127)))]
     [(key-event-enter? event)
-     (pty-write pty (if (ghost-bit? mods 0) "\n" "\r"))]
+     (session-write session-id (if (ghost-bit? mods 0) "\n" "\r"))]
     [(key-event-tab? event)
      (if (ghost-bit? mods 0)
-         (pty-write pty "\x1b;[Z")
-         (pty-write-char pty (integer->char 9)))]
-    [(key-event-escape? event) (pty-write-char pty (integer->char 27))]
-    [(key-event-up? event) (send-csi pty "A" mods)]
-    [(key-event-down? event) (send-csi pty "B" mods)]
-    [(key-event-right? event) (send-csi pty "C" mods)]
-    [(key-event-left? event) (send-csi pty "D" mods)]
-    [(key-event-home? event) (send-csi pty "H" mods)]
-    [(key-event-end? event) (send-csi pty "F" mods)]
-    [(key-event-page-up? event) (send-tilde pty "5" mods)]
-    [(key-event-page-down? event) (send-tilde pty "6" mods)]
-    [(key-event-insert? event) (send-tilde pty "2" mods)]
-    [(key-event-delete? event) (send-tilde pty "3" mods)]
-    [(key-event-F? event 1) (send-function-key pty 1)]
-    [(key-event-F? event 2) (send-function-key pty 2)]
-    [(key-event-F? event 3) (send-function-key pty 3)]
-    [(key-event-F? event 4) (send-function-key pty 4)]
-    [(key-event-F? event 5) (send-function-key pty 5)]
-    [(key-event-F? event 6) (send-function-key pty 6)]
-    [(key-event-F? event 7) (send-function-key pty 7)]
-    [(key-event-F? event 8) (send-function-key pty 8)]
-    [(key-event-F? event 9) (send-function-key pty 9)]
-    [(key-event-F? event 10) (send-function-key pty 10)]
-    [(key-event-F? event 11) (send-function-key pty 11)]
-    [(key-event-F? event 12) (send-function-key pty 12)]
-    [else (if c (send-character pty c mods) void)]))
+         (session-write session-id "\x1b;[Z")
+         (session-write session-id (string (integer->char 9))))]
+    [(key-event-escape? event) (session-write session-id (string (integer->char 27)))]
+    [(key-event-up? event) (send-csi session-id "A" mods)]
+    [(key-event-down? event) (send-csi session-id "B" mods)]
+    [(key-event-right? event) (send-csi session-id "C" mods)]
+    [(key-event-left? event) (send-csi session-id "D" mods)]
+    [(key-event-home? event) (send-csi session-id "H" mods)]
+    [(key-event-end? event) (send-csi session-id "F" mods)]
+    [(key-event-page-up? event) (send-tilde session-id "5" mods)]
+    [(key-event-page-down? event) (send-tilde session-id "6" mods)]
+    [(key-event-insert? event) (send-tilde session-id "2" mods)]
+    [(key-event-delete? event) (send-tilde session-id "3" mods)]
+    [(key-event-F? event 1) (send-function-key session-id 1)]
+    [(key-event-F? event 2) (send-function-key session-id 2)]
+    [(key-event-F? event 3) (send-function-key session-id 3)]
+    [(key-event-F? event 4) (send-function-key session-id 4)]
+    [(key-event-F? event 5) (send-function-key session-id 5)]
+    [(key-event-F? event 6) (send-function-key session-id 6)]
+    [(key-event-F? event 7) (send-function-key session-id 7)]
+    [(key-event-F? event 8) (send-function-key session-id 8)]
+    [(key-event-F? event 9) (send-function-key session-id 9)]
+    [(key-event-F? event 10) (send-function-key session-id 10)]
+    [(key-event-F? event 11) (send-function-key session-id 11)]
+    [(key-event-F? event 12) (send-function-key session-id 12)]
+    [else (if c (send-character session-id c mods) void)]))
 
-(define (send-csi pty final mods)
+(define (send-csi session-id final mods)
   (if (= mods 0)
-      (pty-write pty (string-append "\x1b;[" final))
-      (pty-write pty
+      (session-write session-id (string-append "\x1b;[" final))
+      (session-write session-id
                  (string-append "\x1b;[1;"
                                 (number->string (xterm-modifier mods))
                                 final))))
 
-(define (send-tilde pty code mods)
+(define (send-tilde session-id code mods)
   (if (= mods 0)
-      (pty-write pty (string-append "\x1b;[" code "~"))
-      (pty-write pty
+      (session-write session-id (string-append "\x1b;[" code "~"))
+      (session-write session-id
                  (string-append "\x1b;["
                                 code
                                 ";"
                                 (number->string (xterm-modifier mods))
                                 "~"))))
 
-(define (send-function-key pty number)
+(define (send-function-key session-id number)
   (define sequence
     (cond
       [(= number 1) "\x1b;OP"]
@@ -1979,16 +2130,16 @@
       [(= number 11) "\x1b;[23~"]
       [(= number 12) "\x1b;[24~"]
       [else #f]))
-  (when sequence (pty-write pty sequence)))
+  (when sequence (session-write session-id sequence)))
 
-(define (send-character pty c mods)
+(define (send-character session-id c mods)
   (define alt? (ghost-bit? mods 2))
   (define ctrl? (ghost-bit? mods 1))
   (define control (if ctrl? (ctrl-char c) #f))
-  (when alt? (pty-write-char pty (integer->char 27)))
+  (when alt? (session-write session-id (string (integer->char 27))))
   (cond
-    [control (pty-write-char pty control)]
-    [else (pty-write-char pty c)]))
+    [control (session-write session-id (string control))]
+    [else (session-write session-id (string c))]))
 
 (define (ctrl-char c)
   (define code (char->integer c))
@@ -2030,14 +2181,13 @@
     (define switch-back (and restore? was-focused? *switch-back-direction*))
     (set-terminal-focused! term #f)
     (set-box! (Terminal-active term) #f)
+    (save-terminal-group! group)
     (reset-copy-mode! term)
 
     (when (and group (unbox (TerminalTabs-pushed? group)))
       (pop-last-component! (component-name direction))
       (set-box! (TerminalTabs-pushed? group) #f))
 
-    (when (eq? direction 'bottom)
-      (sync-editor-bottom-clip!))
 
     (raise-terminal-components!)
 
@@ -2066,7 +2216,7 @@
           (set-terminal-focused! term #f)
           (set-box! (Terminal-cursor-shown? term) #f)
           (set-box! (Terminal-kill-switch term) #t)
-          (pty-kill (Terminal-pty term))
+          (session-destroy (Terminal-session-id term))
           (let ([remaining (remove-list-at tabs index)])
             (set-box! (TerminalTabs-tabs group) remaining)
             (if (null? remaining)
@@ -2075,8 +2225,7 @@
                     (pop-last-component! (component-name direction))
                     (set-box! (TerminalTabs-pushed? group) #f))
                     (terminal-remove! direction)
-                    (when (eq? direction 'bottom)
-                      (sync-editor-bottom-clip!))
+                    (layout-remove-group (direction-id direction))
                     (raise-terminal-components!)
                     (when was-focused?
 
@@ -2092,6 +2241,8 @@
                   (let ([new-term (terminal-tabs-active-term group)])
                     (set-box! (Terminal-active new-term) #t)
                     (set-terminal-focused! new-term was-focused?)))))
+          (when (terminal-get direction)
+            (save-terminal-group! group))
           (helix.redraw))))))
 
 (define (auto-save-editor!)
@@ -2154,8 +2305,8 @@
           (show-terminal direction)
           (let ([term (terminal-active-term direction)])
             (when term
-              (let ([status
-                      (vte/paste (Terminal-vte term) command)])
+              (define session-id (Terminal-session-id term))
+              (let ([status (session-paste session-id command)])
                 (cond
                   [(string=? status "rejected")
                     (set-terminal-message! "Unsafe paste rejected")]
@@ -2163,7 +2314,7 @@
                     (set-terminal-message! "Paste failed")]
                   [else
                     (unless (string=? suffix "")
-                      (pty-write (Terminal-pty term) suffix))]))
+                      (session-write session-id suffix))]))
               (helix.redraw))))))))
 
 (define (terminal-join-command args)
@@ -2228,26 +2379,26 @@
 (define (scroll-active-terminal! group kind event)
   (define state (terminal-tabs-active-term group))
   (when state
-    (define vt (Terminal-vte state))
+    (define session-id (Terminal-session-id state))
     (define cell (terminal-cell-at state event))
     (define button (if (= kind 11) 64 65))
     (define sequence
-      (and cell (vte/mouse-event vt button (car cell) (car (cdr cell)))))
+      (and cell (session-mouse-event session-id button (car cell) (car (cdr cell)))))
     (if (and sequence (not (string=? sequence "")))
-        (pty-write (Terminal-pty state) sequence)
+        (session-write session-id sequence)
         (let* ([selection (unbox (Terminal-selection state))]
-               [before (and selection (vte/scroll-offset vt))])
+               [before (and selection (session-scroll-offset session-id))])
           (cond
-            [(= kind 10) (vte/scroll-down vt 3)]
-            [(= kind 11) (vte/scroll-up vt 3)])
+            [(= kind 10) (session-scroll-down session-id 3)]
+            [(= kind 11) (session-scroll-up session-id 3)])
           (when before
-            (shift-selection-y! state (- before (vte/scroll-offset vt))))))))
+            (shift-selection-y! state (- before (session-scroll-offset session-id))))))))
 
 (define (copy-mode-range state)
-  (define vt (Terminal-vte state))
+  (define session-id (Terminal-session-id state))
   (define size (copy-mode-size state))
   (define cols (car (cdr size)))
-  (define offset (vte/scroll-offset vt))
+  (define offset (session-scroll-offset session-id))
   (define anchor (Terminal-copy-anchor state))
   (define cursor (Terminal-copy-cursor state))
   (define ax (position-col anchor))
@@ -2267,20 +2418,20 @@
       [(char-whitespace? (string-ref text (- end 1))) (loop (- end 1))]
       [else (substring text 0 end)])))
 
-(define (screen-row-copy-text vt row start end)
-  (trim-trailing-whitespace (vte/screen-row-text vt row start end)))
+(define (screen-row-copy-text session-id row start end)
+  (trim-trailing-whitespace (session-screen-row-text session-id row start end)))
 
-(define (visible-row-copy-text vt row start end cols)
-  (trim-trailing-whitespace (substring (terminal-row-text vt row cols) start end)))
+(define (visible-row-copy-text session-id row start end cols)
+  (trim-trailing-whitespace (substring (terminal-row-text session-id row cols) start end)))
 
-(define (screen-rows-text vt from to cols)
+(define (screen-rows-text session-id from to cols)
   (let loop ([y from] [acc '()])
     (if (>= y to)
         (reverse acc)
-        (loop (+ y 1) (cons (screen-row-copy-text vt y 0 cols) acc)))))
+        (loop (+ y 1) (cons (screen-row-copy-text session-id y 0 cols) acc)))))
 
 (define (copy-mode-selection->text state)
-  (define vt (Terminal-vte state))
+  (define session-id (Terminal-session-id state))
   (define cols (car (cdr (copy-mode-size state))))
   (define range (copy-mode-range state))
   (define x1 (list-ref range 0))
@@ -2288,12 +2439,12 @@
   (define x2 (list-ref range 2))
   (define y2 (list-ref range 3))
   (if (= y1 y2)
-      (screen-row-copy-text vt y1 x1 x2)
+      (screen-row-copy-text session-id y1 x1 x2)
       (string-join
        (append
-        (list (screen-row-copy-text vt y1 x1 cols))
-        (screen-rows-text vt (+ y1 1) y2 cols)
-        (list (screen-row-copy-text vt y2 0 x2)))
+        (list (screen-row-copy-text session-id y1 x1 cols))
+        (screen-rows-text session-id (+ y1 1) y2 cols)
+        (list (screen-row-copy-text session-id y2 0 x2)))
        "\n")))
 
 (define (selection->text state selection)
@@ -2303,25 +2454,25 @@
         (if (not size)
             ""
             (let* ([cols (car (cdr size))]
-                   [vt (Terminal-vte state)]
+                   [session-id (Terminal-session-id state)]
                    [x1 (min cols (list-ref selection 0))]
                    [y1 (list-ref selection 1)]
                    [x2 (min cols (list-ref selection 2))]
                    [y2 (list-ref selection 3)])
               (if (= y1 y2)
-                  (visible-row-copy-text vt y1 x1 x2 cols)
+                  (visible-row-copy-text session-id y1 x1 x2 cols)
                   (string-join
                    (append
-                    (list (visible-row-copy-text vt y1 x1 cols cols))
-                    (terminal-rows-text vt (+ y1 1) y2 cols)
-                    (list (visible-row-copy-text vt y2 0 x2 cols)))
+                    (list (visible-row-copy-text session-id y1 x1 cols cols))
+                    (terminal-rows-text session-id (+ y1 1) y2 cols)
+                    (list (visible-row-copy-text session-id y2 0 x2 cols)))
                    "\n")))))))
 
-(define (terminal-rows-text vt from to cols)
+(define (terminal-rows-text session-id from to cols)
   (let loop ([y from] [acc '()])
     (if (>= y to)
         (reverse acc)
-        (loop (+ y 1) (cons (visible-row-copy-text vt y 0 cols cols) acc)))))
+        (loop (+ y 1) (cons (visible-row-copy-text session-id y 0 cols cols) acc)))))
 
 (define (copy-selection! state . maybe-announce)
   (define announce? (if (pair? maybe-announce) (car maybe-announce) #t))
@@ -2444,17 +2595,8 @@
 
 ;; Reconstruct the visible text of one terminal row. Cells are one column
 ;; wide, so pad blanks with spaces to keep the click column aligned.
-(define (terminal-row-text vt target-row cols)
-  (define cells (make-vector cols " "))
-  (vte/reset-iterator! vt)
-  (while (vte/advance-iterator! vt)
-    (when (and (= (vte/iter-y vt) target-row)
-               (>= (vte/iter-x vt) 0)
-               (< (vte/iter-x vt) cols))
-      (let ([text (vte/iter-cell-str vt)])
-        (unless (string=? text "")
-          (vector-set! cells (vte/iter-x vt) text)))))
-  (string-join (mutable-vector->list cells) ""))
+(define (terminal-row-text session-id target-row cols)
+  (session-row-text session-id target-row cols))
 
 (define (token-under-click line x)
   (define n (string-length line))
@@ -2575,7 +2717,7 @@
     (define cell-y (- (event-mouse-row event) origin-y))
     (when (and (>= cell-x 0) (< cell-x cols)
                (>= cell-y 0) (< cell-y rows))
-      (let* ([line (terminal-row-text (Terminal-vte state) cell-y cols)]
+      (let* ([line (terminal-row-text (Terminal-session-id state) cell-y cols)]
              [token (token-under-click line cell-x)])
         (when token
           (let ([location (location-at-token token (terminal-cwd state))])
@@ -2583,4 +2725,35 @@
               (helix.open location)
               (blur-terminal!))))))))
 
-(install-global-keys!)
+;; Restore entrypoint for Helix config reloads.
+;; Helix removes Steel components and reloads config; backend sessions/layout stay alive.
+;; Engine state may persist across reload, so reset UI state and rebuild from backend.
+(define *ghosterm-restore-queued?* #f)
+
+(define (ghosterm-restore!)
+  ;; Deduplicate same-tick calls (init script + Helix reload restore hook).
+  (unless *ghosterm-restore-queued?*
+    (set! *ghosterm-restore-queued?* #t)
+    (enqueue-thread-local-callback (lambda () (set! *ghosterm-restore-queued?* #f)))
+
+    ;; Stop old Scheme-side read loops if any survived.
+    (for-each
+     (lambda (direction)
+       (define group (terminal-get direction))
+       (when group
+         (for-each
+          (lambda (term)
+            (when term
+              (set-box! (Terminal-kill-switch term) #t)
+              (set-box! (Terminal-active term) #f)
+              (set-box! (Terminal-focused? term) #f)))
+          (unbox (TerminalTabs-tabs group)))))
+     '(bottom right float))
+
+    (set! *global-keys-installed?* #f)
+    (set! *terminal-redraw-scheduled?* #f)
+    (set! *terminal-message* "")
+    (restore-ghosterm!)
+    (install-global-keys!)))
+
+(ghosterm-restore!)
