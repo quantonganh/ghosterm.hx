@@ -173,7 +173,7 @@
    "Keys (inside terminal)"
    "Alt+n / Alt+p Next/prev tab"
    "Alt+1..9      Select tab"
-   "Ctrl+x        Copy mode (hjkl, v/V, y, Esc)"
+   "Ctrl+Shift+c  Copy mode (hjkl, v/V, y, Esc)"
    "Mouse         Click focuses; click file:line opens in editor"))
 
 (define (ghosterm-help-lines requested)
@@ -958,9 +958,13 @@
 
 (define (tab-title-label index state pane count)
   (define title (terminal-title state))
+  (define label
+    (if (unbox (Terminal-copy-mode? state))
+        (string-append "Copy mode: " title)
+        title))
   (define width (max 3 (quotient (area-width pane) (max 1 count))))
   (fit-border-title
-   (string-append " " (number->string (+ index 1)) ": " title " ")
+   (string-append " " (number->string (+ index 1)) ": " label " ")
    width))
 
 (define (render-tab-bar frame pane group focused border-base border-style dim-style)
@@ -1579,9 +1583,10 @@
        (let ([mods (or (key-event-modifier event) 0)]
              [c (key-event-char event)])
          (and c
-              (ghost-bit? mods 1)
-              (or (char=? c #\x)
-                  (char=? c #\X))))))
+              (ghost-bit? mods 1)  ; Ctrl
+              (ghost-bit? mods 0)  ; Shift
+              (or (char=? c #\c)
+                  (char=? c #\C))))))
 
 (define (terminal-cursor-handler group _rect)
   (define state (terminal-tabs-active-term group))
@@ -1660,7 +1665,6 @@
   (set-box! (Terminal-copy-selection-mode state) 'none)
   (set-box! (Terminal-selection state) #f)
   (set-copy-mode-position! state (position-col anchor) (position-row anchor))
-  (set-terminal-message! "Copy mode: h/j/k/l move, v select, y copy, Esc exit")
   (helix.redraw))
 
 (define (exit-copy-mode! state scroll-bottom?)
