@@ -474,9 +474,16 @@
                      terminal-render
                      (component-functions group))))
 
-  (raise-terminal-components!)
-
   (helix.redraw))
+
+(define (terminal-placement group)
+  (define direction (TerminalTabs-direction group))
+  (cond
+    [(eq? direction 'right)
+     (dock 'right (max 2 (unbox (TerminalTabs-dock-size group))) #:order 0)]
+    [(eq? direction 'bottom)
+     (dock 'bottom (max 2 (unbox (TerminalTabs-dock-size group))) #:order 1)]
+    [else #f]))
 
 (define (component-functions _group)
   (hash-insert (hash-insert (hash) "handle_event" terminal-event-handler)
@@ -506,23 +513,6 @@
   (if (ghosterm-frame-ready?)
       (helix.redraw)
       (schedule-terminal-redraw!)))
-
-(define (raise-terminal-components!)
-  (for-each
-   (lambda (direction)
-     (define group (terminal-get direction))
-     (define term (terminal-active-term direction))
-     (when (and group
-                (unbox (TerminalTabs-pushed? group))
-                term
-                (unbox (Terminal-active term)))
-       (pop-last-component! (component-name direction))
-       (push-component!
-        (new-component! (component-name direction)
-                        group
-                        terminal-render
-                        (component-functions group)))))
-   '(bottom right float)))
 
 (define terminal-cycle-order '(#f right bottom))
 
@@ -884,6 +874,7 @@
     [(or (< (area-height pane) 2) (< (area-width pane) 1)) void]
 
     [else
+
      (define vt (Terminal-vte state))
      (define pty (Terminal-pty state))
      (define focused (unbox (Terminal-focused? state)))
@@ -1029,6 +1020,7 @@
     [(or (< (area-width pane) 2) (< (area-height pane) 1)) void]
 
     [else
+
      (define vt (Terminal-vte state))
      (define pty (Terminal-pty state))
      (define focused (unbox (Terminal-focused? state)))
@@ -2014,8 +2006,7 @@
   (if (terminal-visible? 'float)
       (begin
         (new-terminal-tab 'float)
-        (focus-terminal! 'float)
-        (raise-terminal-components!))
+        (focus-terminal! 'float))
       (show-terminal 'float)))
 
 (define (toggle-terminal direction)
@@ -2042,8 +2033,6 @@
 
     (when (eq? direction 'bottom)
       (sync-editor-bottom-clip!))
-
-    (raise-terminal-components!)
 
     (when was-focused?
       (when (eq? *focused-direction* direction)
@@ -2081,7 +2070,6 @@
                     (terminal-remove! direction)
                     (when (eq? direction 'bottom)
                       (sync-editor-bottom-clip!))
-                    (raise-terminal-components!)
                     (when was-focused?
 
                      (when (eq? *focused-direction* direction)
