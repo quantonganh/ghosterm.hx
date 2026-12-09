@@ -474,6 +474,12 @@
                      terminal-render
                      (component-functions group))))
 
+  (when (eq? direction 'bottom)
+    (sync-editor-bottom-clip!))
+
+  (when (eq? direction 'right)
+    (sync-editor-right-clip!))
+
   (helix.redraw))
 
 (define (terminal-placement group)
@@ -778,6 +784,9 @@
 (define (sync-editor-bottom-clip!)
   (set-editor-clip-bottom! (terminal-bottom-dock-size)))
 
+(define (sync-editor-right-clip!)
+  (set-editor-clip-right! (terminal-right-dock-size)))
+
 (define (bottom-terminal-rect group rect)
   (define desired-dock-size (bottom-dock-size-from (area-height rect)))
   (unless (= desired-dock-size (unbox (TerminalTabs-dock-size group)))
@@ -1015,6 +1024,8 @@
   (unless (= desired-dock-size (unbox (TerminalTabs-dock-size group)))
     (set-box! (TerminalTabs-dock-size group) desired-dock-size)
     (schedule-terminal-redraw!))
+
+  (sync-editor-right-clip!)
 
   (cond
     [(or (< (area-width pane) 2) (< (area-height pane) 1)) void]
@@ -2034,6 +2045,9 @@
     (when (eq? direction 'bottom)
       (sync-editor-bottom-clip!))
 
+    (when (eq? direction 'right)
+      (sync-editor-right-clip!))
+
     (when was-focused?
       (when (eq? *focused-direction* direction)
         (set! *focused-direction* #f))
@@ -2070,6 +2084,8 @@
                     (terminal-remove! direction)
                     (when (eq? direction 'bottom)
                       (sync-editor-bottom-clip!))
+                    (when (eq? direction 'right)
+                      (sync-editor-right-clip!))
                     (when was-focused?
 
                      (when (eq? *focused-direction* direction)
